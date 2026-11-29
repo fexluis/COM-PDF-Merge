@@ -955,19 +955,26 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                     return false;
                 }
 
-                // V1: Fechas válidas, día de ventana, no festivo
+                // V1: Fechas válidas, día de ventana, no festivo (sólo para fechas nuevas o modificadas)
                 if (g.FechasGen != null && g.FechasGen.Count > 0)
                 {
+                    bool genModificado = gOrig == null || gOrig.FechasGen == null ||
+                                         g.FechasGen.Count != gOrig.FechasGen.Count ||
+                                         !g.FechasGen.SequenceEqual(gOrig.FechasGen);
                     foreach (var f in g.FechasGen)
                     {
-                        if (!ctx.Ventana.Contiene(f)) return false;
-                        if (ctx.EsFestivo(f)) return false;
+                        bool fechaNueva = genModificado && (gOrig?.FechasGen == null || !gOrig.FechasGen.Contains(f));
+                        if (fechaNueva)
+                        {
+                            if (!ctx.Ventana.Contiene(f)) return false;
+                            if (ctx.EsFestivo(f)) return false;
+                        }
 
                         int diaIso = (f.DayOfWeek == DayOfWeek.Sunday) ? 7 : (int)f.DayOfWeek;
                         if (diaIso != g.DiaSemana) return false;
 
                         // Fase 2344: Verificar si docente ocupado en calendario global con FranjaHoraria
-                        if (g.IdTercero > 0)
+                        if (g.IdTercero > 0 && fechaNueva)
                         {
                             var bloque = ctx.Bloques != null ? ctx.Bloques.FirstOrDefault(b => b.Id == g.IdBloqueHorario) : null;
                             if (bloque != null && ctx.TerceroOcupado(g.IdTercero, f, new FranjaHoraria(bloque.TimeSpanInicio, bloque.TimeSpanFin)))

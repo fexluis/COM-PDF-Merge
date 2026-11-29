@@ -7,6 +7,7 @@ using ConversorPDF.XLL.Academic.Domain.Interfaces;
 using ConversorPDF.XLL.Academic.Domain.Models;
 using ConversorPDF.XLL.Academic.Domain.Models.Genetica;
 using FluentAssertions;
+using Moq;
 using Xunit;
 
 namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
@@ -143,8 +144,8 @@ namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
             ind.HardViolations.Should().Be(2, string.Join(" | ", ind.Violaciones.Select(v => v.Regla + ":" + v.Mensaje)));
 
             var res = AgReparadorR6.Ejecutar(ind, ctx, _evaluador);
-
-            res.HuboMejora.Should().BeTrue();
+            string info = string.Join(" | ", res.Detalle);
+            res.HuboMejora.Should().BeTrue(info);
             res.HardPre.Should().Be(2);
             res.HardPost.Should().Be(0);
             res.Intentos.Should().BeGreaterThan(0);
@@ -351,8 +352,8 @@ namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
             hardInicial.Should().BeGreaterThan(0);
 
             var res = AgReparadorR6.Ejecutar(ind, ctx, _evaluador);
-
-            res.HuboMejora.Should().BeTrue();
+            string info = string.Join(" | ", res.Detalle);
+            res.HuboMejora.Should().BeTrue(info);
             res.HardPost.Should().BeLessThan(hardInicial);
             var genVictima = res.Individuo.Genes.SingleOrDefault(g => g.IdAsignatura == 153);
             genVictima.Should().NotBeNull();
@@ -508,8 +509,8 @@ namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
             new AgValidadorReglas().Evaluar(ind, ctx);
 
             var res = AgReparadorR6.Ejecutar(ind, ctx, _evaluador);
-
-            res.HuboMejora.Should().BeTrue();
+            string info = string.Join(" | ", res.Detalle);
+            res.HuboMejora.Should().BeTrue(info);
             var genVictima = res.Individuo.Genes.SingleOrDefault(g => g.IdAsignatura == 153);
             genVictima.Should().NotBeNull();
             genVictima.IdAula.Should().Be(13);
@@ -573,8 +574,8 @@ namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
             new AgValidadorReglas().Evaluar(ind, ctx);
 
             var res = AgReparadorR6.Ejecutar(ind, ctx, _evaluador);
-
-            res.HuboMejora.Should().BeTrue();
+            string info = string.Join(" | ", res.Detalle);
+            res.HuboMejora.Should().BeTrue(info);
             var genVictima = res.Individuo.Genes.SingleOrDefault(g => g.IdAsignatura == 153);
             genVictima.Should().NotBeNull();
             genVictima.IdAula.Should().Be(13);
@@ -717,13 +718,695 @@ namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
             var ind = CrearIndividuo();
             new AgValidadorReglas().Evaluar(ind, ctx);
             int hardAntes = ind.HardViolations;
+            hardAntes.Should().BeGreaterThan(0, "porque el test requiere violaciones para reparar");
             hardAntes.Should().BeGreaterThan(0);
 
             var res = AgReparadorR6.Ejecutar(ind, ctx, _evaluador);
-
-            res.HuboMejora.Should().BeTrue();
+            string info = string.Join(" | ", res.Detalle);
+            res.HuboMejora.Should().BeTrue(info);
             res.HardPost.Should().BeLessThan(res.HardPre);
             res.Individuo.HardViolations.Should().BeLessThan(hardAntes);
+        }
+
+        private static AgContexto CrearContextoJueDom()
+        {
+            var ctx = new AgContexto
+            {
+                Ventana = new VentanaSemestre
+                {
+                    FechaInicio = new DateTime(2027, 2, 1),
+                    FechaFin = new DateTime(2027, 2, 28)
+                },
+                Bloques = new List<AgBloqueHorario>
+                {
+                    new AgBloqueHorario { Id = 41, DiaSemanaNumero = 4, HoraInicio = "08:00", HoraFin = "12:00", DuracionHoras = 4.0, Activo = 1, Franja = "MANANA" },
+                    new AgBloqueHorario { Id = 51, DiaSemanaNumero = 5, HoraInicio = "08:00", HoraFin = "12:00", DuracionHoras = 4.0, Activo = 1, Franja = "MANANA" },
+                    new AgBloqueHorario { Id = 61, DiaSemanaNumero = 6, HoraInicio = "08:00", HoraFin = "12:00", DuracionHoras = 4.0, Activo = 1, Franja = "6M" },
+                    new AgBloqueHorario { Id = 62, DiaSemanaNumero = 6, HoraInicio = "14:00", HoraFin = "18:00", DuracionHoras = 4.0, Activo = 1, Franja = "6T" },
+                    new AgBloqueHorario { Id = 71, DiaSemanaNumero = 7, HoraInicio = "08:00", HoraFin = "12:00", DuracionHoras = 4.0, Activo = 1, Franja = "MANANA" }
+                },
+                Aulas = new List<AgAula>
+                {
+                    new AgAula { Id = 15, DiasVentana = "JUE-DOM", Jornada = "MANANA", HorasDia = 4, Capacidad = 30 }
+                },
+                AulaAsignaturas = new List<AgAulaAsignatura>(),
+                Festivos = new List<(DateTime Inicio, DateTime Fin)>()
+            };
+            ctx.ConstruirIndices();
+            return ctx;
+        }
+
+        [Fact]
+        public void Planificar_ConParticionCatalogo_FiltraRanurasRespetandoFranja()
+        {
+            var ctx = CrearContextoJueDom();
+            var ind = new AgIndividuo { Violaciones = new List<AgViolacion>() };
+            ind.Genes.Add(new AgGen
+            {
+                Id = 1,
+                IdAsignatura = 201,
+                IdAula = 15,
+                IdTercero = 201,
+                IdBloqueHorario = 61,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                TotalHorasAsignatura = 4.0,
+                HorasGen = 4.0,
+                FechasGen = new List<DateTime> { new DateTime(2027, 2, 6) }
+            });
+
+            var ranuras = AgRanuras.PorVentana("JUE-DOM", ctx.Bloques, "MANANA", 4.0);
+            var opcionAmp = AgOpcionesParticion.Resolver("JUE-DOM", ranuras, new[] { "15|5,6,7" });
+
+            var plan = AgPlanificadorCarril.Planificar(
+                ind, ctx, "IX-A", "15|5,6,7", "JUE-DOM", opcionAmp?.Carriles);
+
+            plan.Should().NotBeNull();
+            plan.Factible.Should().BeTrue();
+            var g = plan.Individuo.Genes.Single(x => x.IdAsignatura == 201);
+            g.IdBloqueHorario.Should().Be(61);
+        }
+
+        [Fact]
+        public void Planificar_CarrilConMismaFechaYDistintasFranjas_AsignaSinColision()
+        {
+            var ctx = CrearContextoJueDom();
+            var ind = new AgIndividuo { Violaciones = new List<AgViolacion>() };
+
+            ind.Genes.Add(new AgGen
+            {
+                Id = 1,
+                IdAsignatura = 201,
+                IdAula = 15,
+                IdTercero = 201,
+                IdBloqueHorario = 61,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                TotalHorasAsignatura = 4.0,
+                HorasGen = 4.0,
+                FechasGen = new List<DateTime> { new DateTime(2027, 2, 6) }
+            });
+
+            ind.Genes.Add(new AgGen
+            {
+                Id = 2,
+                IdAsignatura = 202,
+                IdAula = 15,
+                IdTercero = 202,
+                IdBloqueHorario = 62,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                TotalHorasAsignatura = 4.0,
+                HorasGen = 4.0,
+                FechasGen = new List<DateTime> { new DateTime(2027, 2, 6) }
+            });
+
+            var ranuras = AgRanuras.PorVentana("JUE-DOM", ctx.Bloques, "MANANA", 4.0);
+            var opcionAmp = AgOpcionesParticion.Resolver("JUE-DOM", ranuras, new[] { "15|5,6,7" });
+
+            var plan = AgPlanificadorCarril.Planificar(
+                ind, ctx, "IX-A", "15|5,6,7", "JUE-DOM", opcionAmp?.Carriles);
+
+            plan.Should().NotBeNull();
+            plan.Factible.Should().BeTrue();
+            var g201 = plan.Individuo.Genes.Single(g => g.IdAsignatura == 201);
+            var g202 = plan.Individuo.Genes.Single(g => g.IdAsignatura == 202);
+            g201.IdBloqueHorario.Should().Be(61);
+            g202.IdBloqueHorario.Should().Be(62);
+            var fechaComun = new DateTime(2027, 2, 6);
+            g201.FechasGen.Should().Contain(fechaComun);
+            g202.FechasGen.Should().Contain(fechaComun);
+
+            plan.Individuo.Genes
+                .Where(g => g.DiaSemana == 6)
+                .SelectMany(g => g.FechasGen)
+                .Count(f => f == fechaComun)
+                .Should().Be(2);
+
+            plan.Individuo.Genes
+                .Where(g => g.DiaSemana == 6)
+                .Select(g => new { g.IdBloqueHorario, Fecha = g.FechasGen[0] })
+                .Should().OnlyHaveUniqueItems();
+        }
+
+        [Fact]
+        public void Planificar_VentanaAmpliada_RespetaDiasAula()
+        {
+            var ctx = CrearContextoJueDom();
+            ctx.Aulas[0].DiasVentana = "VIE-DOM";
+
+            var ind = new AgIndividuo { Violaciones = new List<AgViolacion>() };
+            ind.Genes.Add(new AgGen
+            {
+                Id = 20,
+                IdAsignatura = 201,
+                IdAula = 15,
+                IdTercero = 201,
+                IdBloqueHorario = 51,
+                DiaSemana = 4,
+                DiasPatron = "4,5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                TotalHorasAsignatura = 4.0,
+                HorasGen = 4.0,
+                FechasGen = new List<DateTime> { new DateTime(2027, 2, 4) }
+            });
+
+            var plan = AgPlanificadorCarril.Planificar(
+                ind, ctx, "IX-A", "15|4,5,6,7", "JUE-DOM");
+
+            plan.Should().NotBeNull();
+            plan.Factible.Should().BeFalse();
+            plan.Motivo.Should().Be("SIN_FECHAS");
+        }
+
+        [Fact]
+        public void Planificar_CapacidadLimite_NoFallaAntesDeProbarOrdenes()
+        {
+            var ctx = CrearContextoJueDom();
+            ctx.Aulas[0].DiasVentana = "VIE-DOM";
+
+            var ind = new AgIndividuo { Violaciones = new List<AgViolacion>() };
+            ind.Genes.Add(new AgGen
+            {
+                Id = 1,
+                IdAsignatura = 201,
+                IdAula = 15,
+                IdTercero = 201,
+                IdBloqueHorario = 61,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                TotalHorasAsignatura = 4.0,
+                HorasGen = 4.0,
+                FechasGen = new List<DateTime> { new DateTime(2027, 2, 6) }
+            });
+
+            ind.Genes.Add(new AgGen
+            {
+                Id = 2,
+                IdAsignatura = 202,
+                IdAula = 15,
+                IdTercero = 202,
+                IdBloqueHorario = 61,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                TotalHorasAsignatura = 4.0,
+                HorasGen = 4.0,
+                EsFijo = 1,
+                FechaInicioEstimada = new DateTime(2027, 2, 5),
+                FechaFinEstimada = new DateTime(2027, 3, 1),
+                FechasGen = new List<DateTime> { new DateTime(2027, 2, 6) }
+            });
+
+            ind.Genes.Add(new AgGen
+            {
+                Id = 3,
+                IdAsignatura = 203,
+                IdAula = 15,
+                IdTercero = 203,
+                IdBloqueHorario = 61,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                TotalHorasAsignatura = 24.0,
+                HorasGen = 24.0,
+                FechasGen = new List<DateTime>
+                {
+                    new DateTime(2027, 2, 6), new DateTime(2027, 2, 13),
+                    new DateTime(2027, 2, 20), new DateTime(2027, 2, 27),
+                    new DateTime(2027, 3, 6), new DateTime(2027, 3, 13)
+                }
+            });
+
+            var ranuras = AgRanuras.PorVentana("VIE-DOM", ctx.Bloques, "MANANA", 4.0);
+            var opcion = AgOpcionesParticion.Resolver("VIE-DOM", ranuras, new[] { "15|5,6,7" });
+
+            var plan = AgPlanificadorCarril.Planificar(
+                ind, ctx, "IX-A", "15|5,6,7", "VIE-DOM", opcion?.Carriles);
+
+            plan.Should().NotBeNull();
+            plan.Factible.Should().BeFalse();
+            plan.Motivo.Should().Be("SIN_FECHAS");
+            plan.SesionesRequeridas.Should().BeGreaterThan(plan.SesionesDisponibles);
+        }
+
+        [Fact]
+        public void Planificar_CarrilTotalmenteFijo_NoLanzaExcepcion()
+        {
+            var ctx = CrearContexto();
+            var ind = CrearIndividuo(fijarCortas: true);
+            foreach (var g in ind.Genes)
+            {
+                g.EsFijo = 1;
+            }
+            var g151 = ind.Genes.Single(g => g.IdAsignatura == 151);
+            g151.FechaInicioEstimada = new DateTime(2027, 2, 1);
+            g151.FechaFinEstimada = new DateTime(2027, 2, 8);
+            g151.FechasGen = new List<DateTime> { new DateTime(2027, 2, 1), new DateTime(2027, 2, 8) };
+
+            var g153 = ind.Genes.Single(g => g.IdAsignatura == 153);
+            g153.FechaInicioEstimada = new DateTime(2027, 3, 1);
+            g153.FechaFinEstimada = new DateTime(2027, 3, 8);
+            g153.FechasGen = new List<DateTime> { new DateTime(2027, 3, 1), new DateTime(2027, 3, 8) };
+
+            string carril = AgCarriles.ClaveCarril(ind.Genes[0]);
+            string cohorte = AgCalendarioConflictos.Cohorte(ind.Genes[0]);
+
+            var plan = AgPlanificadorCarril.Planificar(
+                ind, ctx, cohorte, carril);
+
+            plan.Should().NotBeNull();
+            plan.Factible.Should().BeTrue();
+            plan.Individuo.Should().NotBeNull();
+        }
+
+        [Fact]
+        public void Planificar_Fijo6M_NoBloquea6TEnMismaFecha()
+        {
+            var ctx = CrearContextoJueDom();
+            var ind = new AgIndividuo { Violaciones = new List<AgViolacion>() };
+
+            var fecha = new DateTime(2027, 2, 6);
+
+            ind.Genes.Add(new AgGen
+            {
+                Id = 1,
+                IdAsignatura = 201,
+                IdAula = 15,
+                IdTercero = 201,
+                IdBloqueHorario = 61,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                TotalHorasAsignatura = 4.0,
+                HorasGen = 4.0,
+                EsFijo = 1,
+                FechaInicioEstimada = fecha,
+                FechaFinEstimada = fecha,
+                FechasGen = new List<DateTime> { fecha }
+            });
+
+            var fechaOriginal = new DateTime(2027, 2, 20);
+            ind.Genes.Add(new AgGen
+            {
+                Id = 2,
+                IdAsignatura = 202,
+                IdAula = 15,
+                IdTercero = 202,
+                IdBloqueHorario = 62,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                TotalHorasAsignatura = 4.0,
+                HorasGen = 4.0,
+                EsFijo = 0,
+                FechasGen = new List<DateTime> { fechaOriginal }
+            });
+
+            var ranuras = AgRanuras.PorVentana("JUE-DOM", ctx.Bloques, "MANANA", 4.0);
+            var opcionAmp = AgOpcionesParticion.Resolver("JUE-DOM", ranuras, new[] { "15|5,6,7" });
+
+            var plan = AgPlanificadorCarril.Planificar(
+                ind, ctx, "IX-A", "15|5,6,7", "JUE-DOM", opcionAmp?.Carriles);
+
+            plan.Should().NotBeNull();
+            plan.Factible.Should().BeTrue();
+            var g202 = plan.Individuo.Genes.Single(g => g.IdAsignatura == 202);
+            g202.FechasGen.Should().Contain(fecha);
+            g202.FechasGen.Should().NotContain(fechaOriginal);
+            g202.FechaInicioEstimada.Should().Be(fecha);
+            g202.IdBloqueHorario.Should().Be(62);
+        }
+
+        [Fact]
+        public void Planificar_FijoSinFranja_BloqueaTodasLasFranjas()
+        {
+            var ctx = CrearContextoJueDom();
+            var ind = new AgIndividuo { Violaciones = new List<AgViolacion>() };
+
+            var fecha = new DateTime(2027, 2, 6);
+
+            ind.Genes.Add(new AgGen
+            {
+                Id = 1,
+                IdAsignatura = 201,
+                IdAula = 15,
+                IdTercero = 201,
+                IdBloqueHorario = 0,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                TotalHorasAsignatura = 4.0,
+                HorasGen = 4.0,
+                EsFijo = 1,
+                FechaInicioEstimada = fecha,
+                FechaFinEstimada = fecha,
+                FechasGen = new List<DateTime> { fecha }
+            });
+
+            ind.Genes.Add(new AgGen
+            {
+                Id = 2,
+                IdAsignatura = 202,
+                IdAula = 15,
+                IdTercero = 202,
+                IdBloqueHorario = 62,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                TotalHorasAsignatura = 16.0,
+                HorasGen = 16.0,
+                EsFijo = 0,
+                FechasGen = new List<DateTime>
+                {
+                    new DateTime(2027, 2, 6), new DateTime(2027, 2, 13),
+                    new DateTime(2027, 2, 20), new DateTime(2027, 2, 27)
+                }
+            });
+
+            var ranuras = AgRanuras.PorVentana("JUE-DOM", ctx.Bloques, "MANANA", 4.0);
+            var opcionAmp = AgOpcionesParticion.Resolver("JUE-DOM", ranuras, new[] { "15|5,6,7" });
+
+            var plan = AgPlanificadorCarril.Planificar(
+                ind, ctx, "IX-A", "15|5,6,7", "JUE-DOM", opcionAmp?.Carriles);
+
+            plan.Should().NotBeNull();
+            plan.Factible.Should().BeFalse();
+            plan.Motivo.Should().Be("SIN_FECHAS");
+        }
+
+        [Fact]
+        public void RepararR6_CuandoVentanaAmpliadaInsuficiente_RebalanceaHaciaAulaAlternativa()
+        {
+            // FASE 2452 / FASE 2477 / FASE 2523: Cuando ampliar no alcanza, rebalancea a aula alternativa usando sus días ventana (incluyendo viernes)
+            var ctx = CrearContexto();
+            var aulaAlt = new AgAula
+            {
+                Id = 99,
+                IdPrograma = 0,
+                IdPeriodo = 0,
+                Nombre = "Aula 99 Alt",
+                DiasVentana = "LUN,MAR,MIE,JUE,VIE",
+                Jornada = "MANANA",
+                HorasDia = 4,
+                Estado = ConversorPDF.XLL.Academic.Domain.Enums.AgEstadoAula.Disponible
+            };
+            ctx.Ventana.FechaInicio = new DateTime(2027, 5, 3);
+            ctx.Ventana.FechaFin = new DateTime(2027, 5, 10);
+            ctx.Aulas.Add(aulaAlt);
+            ctx.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 99,
+                IdAsignatura = 151,
+                OrigenPatron = "AUTOMATICO",
+                Requerida = 1
+            });
+            ctx.RegistrarDocenteHabilitado(151, 0, 151, "IX");
+            ctx.ConstruirIndices();
+
+            var ind = CrearIndividuo();
+            for (var d = ctx.Ventana.FechaInicio; d <= ctx.Ventana.FechaFin; d = d.AddDays(1))
+            {
+                if (d.DayOfWeek == DayOfWeek.Friday) continue;
+                ind.Genes.Add(new AgGen
+                {
+                    Id = 9000 + d.DayOfYear,
+                    IdAsignatura = 999,
+                    IdAula = 12,
+                    IdTercero = 999,
+                    IdBloqueHorario = 1,
+                    DiaSemana = AgInventarioRanuras.Iso(d),
+                    Semestre = "OTRO",
+                    Grupo = "Z",
+                    EsFijo = 1,
+                    FechaInicioEstimada = d,
+                    FechaFinEstimada = d,
+                    FechasGen = new List<DateTime> { d },
+                    HorasGen = 4.0,
+                    TotalHorasAsignatura = 4.0
+                });
+            }
+            new AgValidadorReglas().Evaluar(ind, ctx);
+            int hardAntes = ind.HardViolations;
+            hardAntes.Should().BeGreaterThan(0, "porque el test requiere violaciones para reparar");
+
+            var res = AgReparadorR6.Ejecutar(ind, ctx, _evaluador);
+            string info = string.Join(" | ", res.Detalle);
+            res.HuboMejora.Should().BeTrue(info);
+            res.HardPost.Should().BeLessThan(res.HardPre);
+            res.Individuo.HardViolations.Should().BeLessThan(hardAntes);
+
+            var gen = res.Individuo.Genes.Single(g => g.IdAsignatura == 151);
+            gen.IdAula.Should().Be(99);
+            gen.FechasGen.Should().NotBeNullOrEmpty();
+            gen.FechasGen.Should().Contain(f => f.DayOfWeek == DayOfWeek.Monday);
+        }
+
+        [Fact]
+        public void RepararR6_CarrilTopeEscalera_RebalanceaHaciaAulaUnDia()
+        {
+            // FASE 2526 / FASE 2566 / FASE 2569: Acotar la ventana del fixture y bloquear todos los lunes posibles
+            var ctx = CrearContexto();
+            ctx.Ventana.FechaInicio = new DateTime(2027, 5, 3);
+            ctx.Ventana.FechaFin = new DateTime(2027, 5, 10);
+            var aula12 = ctx.Aulas.Single(a => a.Id == 12);
+            aula12.DiasVentana = "LUN,MAR,MIE,JUE,VIE";
+            ctx.Bloques.Add(new AgBloqueHorario
+            {
+                Id = 5,
+                DiaSemanaNumero = 5,
+                HoraInicio = "08:00",
+                HoraFin = "12:00",
+                DuracionHoras = 4.0,
+                Activo = 1,
+                Franja = "MANANA"
+            });
+
+            var aulaAlt = new AgAula
+            {
+                Id = 99,
+                IdPrograma = 0,
+                IdPeriodo = 0,
+                Nombre = "Aula 99 UnDia",
+                DiasVentana = "LUN",
+                Jornada = "MANANA",
+                HorasDia = 4,
+                Estado = ConversorPDF.XLL.Academic.Domain.Enums.AgEstadoAula.Disponible
+            };
+            ctx.Aulas.Add(aulaAlt);
+            ctx.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 99,
+                IdAsignatura = 151,
+                OrigenPatron = "AUTOMATICO",
+                Requerida = 1
+            });
+            ctx.RegistrarDocenteHabilitado(151, 0, 151, "IX");
+            ctx.ConstruirIndices();
+
+            var ind = CrearIndividuo();
+            foreach (var g in ind.Genes)
+            {
+                g.DiasPatron = "1,2,3,4,5";
+            }
+
+            // FASE 2529 / FASE 2537 / FASE 2543 / FASE 2546 / FASE 2563 / FASE 2566 / FASE 2569: Bloquear todos los lunes de la ventana acotada para forzar SIN_FECHAS
+            for (var d = ctx.Ventana.FechaInicio; d <= ctx.Ventana.FechaFin; d = d.AddDays(7))
+            {
+                ind.Genes.Add(new AgGen
+                {
+                    Id = 9000 + d.DayOfYear,
+                    IdAsignatura = 999,
+                    IdAula = 12,
+                    IdTercero = 999,
+                    IdBloqueHorario = 1,
+                    DiaSemana = 1,
+                    Semestre = "OTRO",
+                    Grupo = "Z",
+                    EsFijo = 1,
+                    FechaInicioEstimada = d,
+                    FechaFinEstimada = d,
+                    FechasGen = new List<DateTime> { d },
+                    HorasGen = 4.0,
+                    TotalHorasAsignatura = 4.0
+                });
+            }
+
+            // FASE 2564: Validar que todos los lunes originales de 151 están efectivamente colisionando con los bloqueos antes de reparar
+            var fechas151 = ind.Genes
+                .Where(g => g.IdAsignatura == 151)
+                .SelectMany(g => g.FechasGen ?? Enumerable.Empty<DateTime>())
+                .Where(f => f.DayOfWeek == DayOfWeek.Monday)
+                .ToHashSet();
+
+            var bloqueadas = ind.Genes
+                .Where(g => g.IdAsignatura == 999)
+                .SelectMany(g => g.FechasGen ?? Enumerable.Empty<DateTime>())
+                .ToHashSet();
+
+            fechas151.Should().NotBeEmpty();
+            fechas151.Should().OnlyContain(f => bloqueadas.Contains(f));
+
+            new AgValidadorReglas().Evaluar(ind, ctx);
+            int hardAntes = ind.HardViolations;
+            hardAntes.Should().BeGreaterThan(0, "porque el test requiere violaciones para reparar");
+
+            var res = AgReparadorR6.Ejecutar(ind, ctx, _evaluador);
+            string info = string.Join(" | ", res.Detalle);
+            res.HuboMejora.Should().BeTrue(info);
+            res.HardPost.Should().BeLessThan(res.HardPre);
+            res.Individuo.HardViolations.Should().BeLessThan(hardAntes);
+
+            // FASE 2535 / FASE 2543 / FASE 2570: Verificar que se ejecutó rebalanceo y se identificó a la víctima antes que evaluar el presupuesto
+            res.Detalle.Should().Contain(d => d.Contains("victima=151"));
+            res.Detalle.Should().Contain(d => d.Contains("rebalanceo carrilOrigen="));
+            res.Intentos.Should().BeLessThan(AgReparadorR6.MaxIntentos);
+
+            // FASE 2531: Aserciones exhaustivas de ventana real, patrón y orden de fechas
+            var gen = res.Individuo.Genes.Single(g => g.IdAsignatura == 151);
+            gen.DiasPatron.Should().Be("1");
+            gen.IdAula.Should().Be(99);
+            gen.FechasGen.Should().NotBeNullOrEmpty();
+            gen.FechasGen.Should().OnlyContain(f => f.DayOfWeek == DayOfWeek.Monday);
+            gen.FechasGen.Should().BeInAscendingOrder();
+        }
+
+        [Fact]
+        public void RepararR6_PlanFactibleSinMejora_EvaluaAptitudYRegistraDetalle()
+        {
+            // FASE 2538 / FASE 2539 / FASE 2541 / FASE 2542: Cuando el plan local es factible pero no reduce violaciones HARD, se evalúa el clon y se registra planSinMejora en Detalle
+            var ctx = CrearContexto();
+            var ind = CrearIndividuo();
+            new AgValidadorReglas().Evaluar(ind, ctx);
+            ind.HardViolations = 2;
+
+            var mockEvaluador = new Mock<IAgEvaluadorAptitud>();
+            mockEvaluador
+                .Setup(e => e.EvaluarAptitud(It.IsAny<AgIndividuo>(), It.IsAny<AgContexto>(), It.IsAny<bool>(), It.IsAny<bool>()))
+                .Callback<AgIndividuo, AgContexto, bool, bool>((indiv, c, f, d) =>
+                {
+                    if (indiv != null) indiv.HardViolations = 2;
+                });
+
+            var res = AgReparadorR6.Ejecutar(ind, ctx, mockEvaluador.Object);
+
+            // FASE 2547: Verificar HardPre, HardPost y ausencia de mejora cuando planSinMejora
+            res.HardPre.Should().Be(2);
+            res.HardPost.Should().Be(2);
+            res.HuboMejora.Should().BeFalse();
+            mockEvaluador.Verify(e => e.EvaluarAptitud(It.IsAny<AgIndividuo>(), It.IsAny<AgContexto>(), true, true), Times.AtLeastOnce);
+            res.Detalle.Should().Contain(d => d.Contains("planSinMejora"));
+        }
+
+        [Fact]
+        public void Planificar_SujetoParcialmenteFijo_BloqueaTodosSusGenes()
+        {
+            // FASE 2554: Si una asignatura tiene gen 0 fijo y gen 1 con EsFijo=0, el sujeto completo es fijo y bloquea ambos genes
+            var ctx = CrearContextoJueDom();
+            var ind = new AgIndividuo { Violaciones = new List<AgViolacion>() };
+
+            var fechaFijo6M = new DateTime(2027, 2, 6);
+            var fechaFijo6T = new DateTime(2027, 2, 6);
+
+            // Gen 0: 6M fijo
+            ind.Genes.Add(new AgGen
+            {
+                Id = 1,
+                IdAsignatura = 201,
+                IdAula = 15,
+                IdTercero = 201,
+                IdBloqueHorario = 61,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                EsFijo = 1,
+                TotalHorasAsignatura = 8.0,
+                HorasGen = 4.0,
+                FechaInicioEstimada = fechaFijo6M,
+                FechaFinEstimada = fechaFijo6M,
+                FechasGen = new List<DateTime> { fechaFijo6M }
+            });
+
+            // Gen 1: 6T de la misma asignatura con EsFijo=0
+            ind.Genes.Add(new AgGen
+            {
+                Id = 2,
+                IdAsignatura = 201,
+                IdAula = 15,
+                IdTercero = 201,
+                IdBloqueHorario = 62,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                EsFijo = 0,
+                TotalHorasAsignatura = 8.0,
+                HorasGen = 4.0,
+                FechaInicioEstimada = fechaFijo6T,
+                FechaFinEstimada = fechaFijo6T,
+                FechasGen = new List<DateTime> { fechaFijo6T }
+            });
+
+            // Gen 2: Asignatura móvil 202 que solicita 6T en el mismo carril
+            // FASE 2560: Incluir fechaFijo6T en FechasGen para que compita activamente por la fecha del gen secundario fijo
+            ind.Genes.Add(new AgGen
+            {
+                Id = 3,
+                IdAsignatura = 202,
+                IdAula = 15,
+                IdTercero = 202,
+                IdBloqueHorario = 62,
+                DiaSemana = 6,
+                DiasPatron = "5,6,7",
+                Semestre = "IX",
+                Grupo = "A",
+                EsFijo = 0,
+                TotalHorasAsignatura = 4.0,
+                HorasGen = 4.0,
+                FechasGen = new List<DateTime>
+                {
+                    fechaFijo6T,
+                    new DateTime(2027, 2, 13)
+                }
+            });
+
+            var ranuras = AgRanuras.PorVentana("JUE-DOM", ctx.Bloques, "MANANA", 4.0);
+            var opcionAmp = AgOpcionesParticion.Resolver("JUE-DOM", ranuras, new[] { "15|5,6,7" });
+
+            var plan = AgPlanificadorCarril.Planificar(
+                ind, ctx, "IX-A", "15|5,6,7", "JUE-DOM", opcionAmp?.Carriles);
+
+            plan.Should().NotBeNull();
+            plan.Factible.Should().BeTrue();
+
+            // FASE 2560: Validar que 202 no obtiene la fecha bloqueada fechaFijo6T y se asigna en la fecha alternativa
+            var gen202 = plan.Individuo.Genes.Single(g => g.IdAsignatura == 202);
+            gen202.FechasGen.Should().NotContain(fechaFijo6T);
+            gen202.FechasGen.Should().Contain(new DateTime(2027, 2, 13));
+
+            // FASE 2558 / FASE 2561: Verificar inmutabilidad total del gen 201-T (fecha exacta, inicio/fin y aula)
+            var gen201T = plan.Individuo.Genes.Single(g => g.IdAsignatura == 201 && g.IdBloqueHorario == 62);
+            gen201T.IdBloqueHorario.Should().Be(62);
+            gen201T.FechasGen.Should().Equal(fechaFijo6T);
+            gen201T.FechaInicioEstimada.Should().Be(fechaFijo6T);
+            gen201T.FechaFinEstimada.Should().Be(fechaFijo6T);
+            gen201T.IdAula.Should().Be(15);
         }
     }
 }

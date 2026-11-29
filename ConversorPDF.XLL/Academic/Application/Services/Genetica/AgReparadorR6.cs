@@ -73,16 +73,127 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                         intentos++;
                         var plan = AgPlanificadorCarril.Planificar(actual, contexto, carrilObj.Cohorte, carrilObj.Carril);
 
-                        // FASE 2445: Si devuelve SIN_FECHAS o CAPACIDAD, reintentar con ventana ampliada para el carril
+                        // FASE 2445 / FASE 2450 / FASE 2458 / FASE 2533: Resolver ventana y partición ampliada fuera del if para permitir rebalanceo tanto en fallo como en planSinMejora
+                        string ventanaCarril = carrilObj.Carril.Contains("|") ? carrilObj.Carril.Split('|')[1] : carrilObj.Carril;
+                        string siguienteVentana = AgEscaleraVentanas.Siguiente(ventanaCarril);
+                        IReadOnlyList<IReadOnlyList<AgRanura>> particionAmp = null;
+
+                        // FASE 2445 / FASE 2450 / FASE 2458: Si devuelve SIN_FECHAS o CAPACIDAD, reintentar con ventana ampliada para el carril aplicando catálogo
                         if (!plan.Factible && (plan.Motivo == "SIN_FECHAS" || plan.Motivo == "CAPACIDAD"))
                         {
-                            string ventanaCarril = carrilObj.Carril.Contains("|") ? carrilObj.Carril.Split('|')[1] : carrilObj.Carril;
-                            string siguienteVentana = AgEscaleraVentanas.Siguiente(ventanaCarril);
                             if (!string.IsNullOrEmpty(siguienteVentana) && !string.Equals(siguienteVentana, ventanaCarril, StringComparison.OrdinalIgnoreCase))
                             {
+                                var genCarril = actual.Genes.FirstOrDefault(g => g.EsVacante == 0 &&
+                                    string.Equals(AgCalendarioConflictos.Cohorte(g), carrilObj.Cohorte, StringComparison.Ordinal) &&
+                                    string.Equals(AgCarriles.ClaveCarril(g), carrilObj.Carril, StringComparison.Ordinal));
+                                var aulaCarril = genCarril != null && contexto.Aulas != null
+                                    ? contexto.Aulas.FirstOrDefault(a => a.Id == genCarril.IdAula)
+                                    : null;
+                                string jornada = aulaCarril?.Jornada;
+                                double unidad = 4.0;
+                                var ranurasAmp = AgRanuras.PorVentana(siguienteVentana, contexto.Bloques, jornada, unidad);
+                                var patronesCarril = new List<string> { carrilObj.Carril, ventanaCarril };
+                                var opcionAmp = AgOpcionesParticion.Resolver(siguienteVentana, ranurasAmp, patronesCarril);
+                                string opcionTxt = opcionAmp?.CarrilesTexto ?? "directo";
+                                particionAmp = opcionAmp?.Carriles;
+
                                 LoggerHelper.Info(
-                                    $"[AG-REPARACION-R6] carril={carrilObj.Carril} req={plan.SesionesRequeridas} disp={plan.SesionesDisponibles} → ampliarVentana={siguienteVentana}");
-                                plan = AgPlanificadorCarril.Planificar(actual, contexto, carrilObj.Cohorte, carrilObj.Carril, siguienteVentana);
+                                    $"[AG-REPARACION-R6] carril={carrilObj.Carril} req={plan.SesionesRequeridas} disp={plan.SesionesDisponibles} → ampliarVentana={siguienteVentana} opcion={opcionTxt}");
+                                plan = AgPlanificadorCarril.Planificar(
+                                    actual, contexto, carrilObj.Cohorte, carrilObj.Carril, siguienteVentana, particionAmp);
+                            }
+                        }
+
+                        // FASE 2534: Evaluar aptitud del candidato planificado antes de comparar violaciones HARD
+                        if (plan.Factible && plan.Individuo != null)
+                        {
+                            plan.Individuo.Estado = AgEstadoIndividuo.NoEvaluado;
+                            evaluadorAptitud.EvaluarAptitud(plan.Individuo, contexto, forzar: true, incluirDetalleJson: true);
+                        }
+
+                        // FASE 2452 / FASE 2458 / FASE 2530 / FASE 2533: Si tras ampliar la ventana persiste CAPACIDAD o SIN_FECHAS, o el plan es factible sin reducción de HARD, intentar rebalanceo
+                        bool planSinMejora = plan.Factible &&
+                            plan.Individuo != null &&
+                            plan.Individuo.HardViolations >= actual.HardViolations;
+
+                        // FASE 2538: Registrar planSinMejora en resultado.Detalle para trazabilidad y pruebas
+                        if (planSinMejora)
+                        {
+                            resultado.Detalle.Add(
+                                $"[AG-REPARACION-R6] planSinMejora carril={carrilObj.Carril} " +
+                                $"hardPlan={plan.Individuo.HardViolations} hardActual={actual.HardViolations}");
+                            LoggerHelper.Info(
+                                $"[AG-REPARACION-R6] planSinMejora=true carril={carrilObj.Carril} hard={plan.Individuo.HardViolations} actual={actual.HardViolations}");
+                        }
+
+                        if ((!plan.Factible && (plan.Motivo == "SIN_FECHAS" || plan.Motivo == "CAPACIDAD")) || planSinMejora)
+                        {
+                            var (candReb, carrilDestino, idVictima) = IntentarRebalancearCarril(
+                                actual, contexto, carrilObj.Cohorte, carrilObj.Carril, plan.SesionesRequeridas, plan.SesionesDisponibles);
+                            if (candReb != null && !string.IsNullOrWhiteSpace(carrilDestino) && carrilDestino.Contains("|"))
+                            {
+                                candReb.Estado = AgEstadoIndividuo.NoEvaluado;
+                                evaluadorAptitud.EvaluarAptitud(candReb, contexto, forzar: true, incluirDetalleJson: true);
+                                if (candReb.HardViolations < actual.HardViolations)
+                                {
+                                    // FASE 2477 / FASE 2482 / FASE 2517 / FASE 2521 / FASE 2527: Extraer patrón del carril destino con precedencia sobre la ventana de origen
+                                    int idAulaDest = int.TryParse(carrilDestino.Split('|')[0], out int idA) ? idA : 0;
+                                    var aulaDest = contexto.Aulas?.FirstOrDefault(a => a.Id == idAulaDest);
+
+                                    string patronDestino = carrilDestino.Contains("|") ? carrilDestino.Split('|')[1] : null;
+                                    string ventanaDestino = !string.IsNullOrEmpty(patronDestino)
+                                        ? patronDestino
+                                        : (!string.IsNullOrEmpty(siguienteVentana) && !string.Equals(siguienteVentana, ventanaCarril, StringComparison.OrdinalIgnoreCase)
+                                            ? siguienteVentana
+                                            : (aulaDest?.DiasVentana ?? ventanaCarril));
+
+                                    double unidad = 4.0;
+                                    var ranurasDest = AgRanuras.PorVentana(
+                                        ventanaDestino, contexto.Bloques, aulaDest?.Jornada, unidad);
+                                    var opcionDest = AgOpcionesParticion.Resolver(
+                                        ventanaDestino, ranurasDest, new[] { carrilDestino });
+
+                                    // FASE 2522 / FASE 2525: Rebalanceo requiere ranuras destino válidas; si no hay partición multi-carril, fallback a carril único
+                                    if (ranurasDest == null || ranurasDest.Count == 0)
+                                    {
+                                        LoggerHelper.Warning(
+                                            $"[AG-REPARACION-R6] rebalanceo sin ranuras destino carril={carrilDestino} ventana={ventanaDestino}");
+                                        continue;
+                                    }
+
+                                    IReadOnlyList<IReadOnlyList<AgRanura>> particionDestino;
+                                    if (opcionDest?.Carriles != null)
+                                    {
+                                        particionDestino = opcionDest.Carriles;
+                                    }
+                                    else
+                                    {
+                                        // Carril único: usar sus propias ranuras como partición
+                                        particionDestino = new[] { ranurasDest };
+                                    }
+
+                                    var planReb = AgPlanificadorCarril.Planificar(
+                                        candReb, contexto, carrilObj.Cohorte, carrilDestino, ventanaDestino, particionDestino);
+
+                                    if (planReb.Factible && planReb.Individuo != null)
+                                    {
+                                        plan = planReb;
+                                        // FASE 2535 / FASE 2543 / FASE 2549: Registrar detalle explícito de rebalanceo exitoso con victima
+                                        resultado.Detalle.Add(
+                                            $"[AG-REPARACION-R6] rebalanceo carrilOrigen={carrilObj.Carril} carrilDestino={carrilDestino} victima={idVictima} " +
+                                            $"req={planReb.SesionesRequeridas} disp={planReb.SesionesDisponibles}");
+                                    }
+                                    else
+                                    {
+                                        // FASE 2492 / FASE 2519 / FASE 2550: Registrar diagnóstico detallado con víctima y carril si el rebalanceo hacia carrilDestino no es factible
+                                        resultado.Motivo = planReb.Motivo;
+                                        resultado.Detalle.Add(
+                                            $"[AG-REPARACION-R6] rebalanceo fallido origen={carrilObj.Carril} destino={carrilDestino} victima={idVictima} motivo={planReb.Motivo}");
+                                        LoggerHelper.Info(
+                                            $"[AG-REPARACION-R6] rebalanceo fallido carril={carrilDestino} victima={idVictima} " +
+                                            $"motivo={planReb.Motivo} req={planReb.SesionesRequeridas} disp={planReb.SesionesDisponibles}");
+                                    }
+                                }
                             }
                         }
 
@@ -303,13 +414,85 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
         private static List<AgIndividuo> GenerarReRanuracion(AgIndividuo actual, AgContexto ctx, ParR6 par)
         {
             var res = new List<AgIndividuo>();
-            var victima = par.Victima;
+            if (par.Victima != null && !par.Victima.EsFijo)
+            {
+                res = GenerarReRanuracionParaSujeto(actual, ctx, par.Cohorte, par.Carril, par.Victima);
+            }
+            if (res.Count == 0 && par.Otro != null && !par.Otro.EsFijo)
+            {
+                res = GenerarReRanuracionParaSujeto(actual, ctx, par.Cohorte, par.Carril, par.Otro);
+            }
+            return res;
+        }
+
+        private static (AgIndividuo Candidato, string CarrilDestino, int IdVictima) IntentarRebalancearCarril(
+            AgIndividuo actual,
+            AgContexto ctx,
+            string cohorte,
+            string carril,
+            int req,
+            int disp)
+        {
+            if (actual?.Genes == null || ctx == null) return (null, null, 0);
+
+            var genesDelCarril = actual.Genes
+                .Where(g => g.EsVacante == 0 &&
+                    string.Equals(AgCalendarioConflictos.Cohorte(g), cohorte, StringComparison.Ordinal) &&
+                    string.Equals(AgCarriles.ClaveCarril(g), carril, StringComparison.Ordinal))
+                .ToList();
+
+            var asignaturas = genesDelCarril
+                .GroupBy(g => g.IdAsignatura)
+                .Where(grp => !grp.Any(g => g.EsFijo == 1))
+                .OrderBy(grp => grp.Count())
+                .ToList();
+
+            foreach (var grp in asignaturas)
+            {
+                var asig = new AsignaturaLane
+                {
+                    Id = grp.Key,
+                    Ini = grp.Min(x => x.FechaInicioEstimada ?? DateTime.MaxValue),
+                    Fin = grp.Max(x => x.FechaFinEstimada ?? DateTime.MinValue),
+                    Sesiones = grp.SelectMany(AgInventarioRanuras.FechasDeGen).Distinct().Count(),
+                    EsFijo = false
+                };
+
+                var candidatos = GenerarReRanuracionParaSujeto(actual, ctx, cohorte, carril, asig);
+                foreach (var cand in candidatos)
+                {
+                    if (cand.Vacantes <= actual.Vacantes && AgReparadorR5.Validar(cand, actual, ctx))
+                    {
+                        var genMovido = cand.Genes.FirstOrDefault(g => g.EsVacante == 0 && g.IdAsignatura == asig.Id && string.Equals(AgCalendarioConflictos.Cohorte(g), cohorte, StringComparison.Ordinal));
+                        if (genMovido == null) continue;
+                        string carrilDestino = AgCarriles.ClaveCarril(genMovido);
+                        // FASE 2482: Nunca retornar un carril destino inválido o "ALT" sin aula/clave normalizada
+                        if (string.IsNullOrWhiteSpace(carrilDestino) || !carrilDestino.Contains("|")) continue;
+
+                        LoggerHelper.Info(
+                            $"[AG-REPARACION-R6] rebalanceo carrilOrigen={carril} carrilDestino={carrilDestino} victima={asig.Id} req={req} disp={disp}");
+                        return (cand, carrilDestino, asig.Id);
+                    }
+                }
+            }
+
+            return (null, null, 0);
+        }
+
+        private static List<AgIndividuo> GenerarReRanuracionParaSujeto(
+            AgIndividuo actual,
+            AgContexto ctx,
+            string cohorte,
+            string carril,
+            AsignaturaLane victima)
+        {
+            var res = new List<AgIndividuo>();
             if (victima == null || victima.EsFijo) return res;
 
             var genesV = actual.Genes
                 .Where(g => g.EsVacante == 0 && g.IdAsignatura == victima.Id
-                         && string.Equals(AgCalendarioConflictos.Cohorte(g), par.Cohorte, StringComparison.Ordinal)
-                         && string.Equals(AgCarriles.ClaveCarril(g), par.Carril, StringComparison.Ordinal))
+                         && string.Equals(AgCalendarioConflictos.Cohorte(g), cohorte, StringComparison.Ordinal)
+                         && string.Equals(AgCarriles.ClaveCarril(g), carril, StringComparison.Ordinal))
                 .ToList();
             if (genesV.Count == 0) return res;
 
@@ -336,9 +519,9 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                 // Validación estricta de vínculo destino en catálogo (Fase 2380)
                 AgAulaAsignatura relDestino = null;
                 if (ctx.AulaAsignaturaPorAulaAsig != null &&
-                    ctx.AulaAsignaturaPorAulaAsig.TryGetValue((aulaAlt.Id, victima.Id), out var r))
+                    ctx.AulaAsignaturaPorAulaAsig.TryGetValue((aulaAlt.Id, victima.Id), out var relExistente))
                 {
-                    relDestino = r;
+                    relDestino = relExistente;
                 }
                 else if (ctx.AulaAsignaturas != null)
                 {
@@ -377,25 +560,63 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
 
                 if (fechasValidasAlt.Count == 0) continue;
 
-                // Fechas ocupadas en aulaAlt o en la cohorte
-                var ocupadasAlt = new HashSet<DateTime>();
+                // Fechas ocupadas en aulaAlt o en la cohorte con franja horaria (Fase 2463)
+                var ocupadasAlt = new HashSet<string>();
                 for (int i = 0; i < actual.Genes.Count; i++)
                 {
                     var g = actual.Genes[i];
                     if (g.EsVacante != 0 || g.IdAsignatura == victima.Id) continue;
                     bool enAulaAlt = g.IdAula == aulaAlt.Id;
-                    bool mismaCohorte = string.Equals(AgCalendarioConflictos.Cohorte(g), par.Cohorte, StringComparison.Ordinal);
+                    bool mismaCohorte = string.Equals(AgCalendarioConflictos.Cohorte(g), cohorte, StringComparison.Ordinal);
                     if (!enAulaAlt && !mismaCohorte) continue;
+
+                    string franjaG = string.Empty;
+                    if (g.IdBloqueHorario > 0 && ctx.Bloques != null)
+                    {
+                        var b = ctx.Bloques.FirstOrDefault(x => x.Id == g.IdBloqueHorario);
+                        franjaG = (b?.Franja ?? string.Empty).Trim().ToUpperInvariant();
+                    }
 
                     foreach (var f in AgInventarioRanuras.FechasDeGen(g))
                     {
-                        ocupadasAlt.Add(f.Date);
+                        ocupadasAlt.Add(f.Date.ToString("yyyyMMdd") + "|" + franjaG);
+                        if (string.IsNullOrEmpty(franjaG))
+                        {
+                            ocupadasAlt.Add(f.Date.ToString("yyyyMMdd") + "|");
+                        }
                     }
                 }
 
-                var libresAlt = fechasValidasAlt.Where(f => !ocupadasAlt.Contains(f.Date)).OrderBy(f => f).ToList();
+                // FASE 2463: Ranuras libres en aulaAlt respetando franja horaria (SlotCarril)
+                var libresAlt = new List<AgPlanificadorCarril.SlotCarril>();
+                var ranurasAulaAlt = AgRanuras.PorVentana(aulaAlt.DiasVentana, ctx.Bloques, aulaAlt.Jornada, 4.0);
+                foreach (var f in fechasValidasAlt.OrderBy(d => d))
+                {
+                    int diaIso = AgInventarioRanuras.Iso(f);
+                    var ranurasDia = ranurasAulaAlt?.Where(rn => rn.Dia == diaIso).ToList();
+                    if (ranurasDia != null && ranurasDia.Count > 0)
+                    {
+                        foreach (var slot in ranurasDia)
+                        {
+                            string franjaR = (slot.Franja ?? string.Empty).Trim().ToUpperInvariant();
+                            string clave = f.Date.ToString("yyyyMMdd") + "|" + franjaR;
+                            string claveGenerica = f.Date.ToString("yyyyMMdd") + "|";
+                            if (ocupadasAlt.Contains(clave) || ocupadasAlt.Contains(claveGenerica)) continue;
+                            libresAlt.Add(new AgPlanificadorCarril.SlotCarril { Fecha = f, Franja = slot.Franja });
+                        }
+                    }
+                    else
+                    {
+                        string claveGenerica = f.Date.ToString("yyyyMMdd") + "|";
+                        if (!ocupadasAlt.Contains(claveGenerica))
+                        {
+                            libresAlt.Add(new AgPlanificadorCarril.SlotCarril { Fecha = f, Franja = null });
+                        }
+                    }
+                }
+
                 var clon = actual.Clonar();
-                var usadas = new HashSet<DateTime>();
+                var usadas = new HashSet<string>();
                 bool exito = true;
 
                 foreach (var g in genesV.OrderBy(x => x.DiaSemana))
@@ -408,22 +629,51 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                         ? gClon.FechasGen.Count
                         : (int)Math.Max(1, Math.Round(gClon.HorasGen / 4.0));
 
-                    var fechas = libresAlt
-                        .Where(f => AgInventarioRanuras.Iso(f) == gClon.DiaSemana && !usadas.Contains(f))
+                    string franjaPreferida = null;
+                    if (gClon.IdBloqueHorario > 0 && ctx.Bloques != null)
+                    {
+                        var bOrig = ctx.Bloques.FirstOrDefault(x => x.Id == gClon.IdBloqueHorario);
+                        franjaPreferida = bOrig?.Franja;
+                    }
+
+                    var slotsElegidos = libresAlt
+                        .Where(s => s.Dia == gClon.DiaSemana && !usadas.Contains(s.Clave) &&
+                            (string.IsNullOrEmpty(franjaPreferida) || string.IsNullOrEmpty(s.Franja) ||
+                             string.Equals(s.Franja, franjaPreferida, StringComparison.OrdinalIgnoreCase)))
                         .Take(n)
                         .ToList();
 
-                    if (fechas.Count < n) { exito = false; break; }
+                    if (slotsElegidos.Count < n) { exito = false; break; }
 
                     double dur = (gClon.HorasGen > 0) ? gClon.HorasGen / n : 4.0;
-                    if (!ctx.TryGetBloque(gClon.DiaSemana, dur, out var bloque) || bloque == null)
+                    string franjaFinal = slotsElegidos[0].Franja ?? franjaPreferida;
+
+                    // FASE 2471: No permitir cambio silencioso de franja horaria en la reubicación a aula alternativa
+                    if (!string.IsNullOrEmpty(franjaPreferida) &&
+                        !string.IsNullOrEmpty(franjaFinal) &&
+                        !string.Equals(franjaFinal, franjaPreferida, StringComparison.OrdinalIgnoreCase))
                     {
                         exito = false;
                         break;
                     }
 
-                    foreach (var f in fechas) usadas.Add(f);
+                    if (!ctx.TryGetBloque(gClon.DiaSemana, dur, franjaFinal, out var bloque) || bloque == null)
+                    {
+                        exito = false;
+                        break;
+                    }
 
+                    if (!string.IsNullOrEmpty(franjaPreferida) &&
+                        !string.IsNullOrEmpty(bloque.Franja) &&
+                        !string.Equals(bloque.Franja, franjaPreferida, StringComparison.OrdinalIgnoreCase))
+                    {
+                        exito = false;
+                        break;
+                    }
+
+                    foreach (var s in slotsElegidos) usadas.Add(s.Clave);
+
+                    var fechas = slotsElegidos.Select(s => s.Fecha).OrderBy(d => d).ToList();
                     gClon.IdAula = aulaAlt.Id;
                     gClon.DiasPatron = patronReal;
                     gClon.IdBloqueHorario = bloque.Id;

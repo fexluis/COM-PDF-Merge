@@ -77,14 +77,16 @@ namespace ConversorPDF.XLL.Academic.Domain.Models.Genetica
                             .Where(b => b.Activo == 1 && b.DiaSemanaNumero == 6
                                         && Math.Abs(b.DuracionHoras - unidadEfectiva) < 0.001
                                         && (string.Equals(b.Franja, AgFranjaJornada.MANANA, StringComparison.OrdinalIgnoreCase)
-                                            || string.Equals(b.Franja, AgFranjaJornada.TARDE, StringComparison.OrdinalIgnoreCase)))
+                                            || string.Equals(b.Franja, AgFranjaJornada.TARDE, StringComparison.OrdinalIgnoreCase)
+                                            || string.Equals(b.Franja, "6M", StringComparison.OrdinalIgnoreCase)
+                                            || string.Equals(b.Franja, "6T", StringComparison.OrdinalIgnoreCase)))
                             .OrderBy(b => b.Id)
                             .ToList();
                         if (bloquesSab.Count > 0)
                         {
                             foreach (var b in bloquesSab)
                             {
-                                string franjaSab = string.Equals(b.Franja, AgFranjaJornada.TARDE, StringComparison.OrdinalIgnoreCase)
+                                string franjaSab = (string.Equals(b.Franja, AgFranjaJornada.TARDE, StringComparison.OrdinalIgnoreCase) || string.Equals(b.Franja, "6T", StringComparison.OrdinalIgnoreCase))
                                     ? AgFranjaJornada.TARDE
                                     : AgFranjaJornada.MANANA;
                                 if (!candidatas.Any(r => r.Dia == 6 && string.Equals(r.Franja, franjaSab, StringComparison.OrdinalIgnoreCase)))
@@ -132,7 +134,9 @@ namespace ConversorPDF.XLL.Academic.Domain.Models.Genetica
                         b.Activo == 1
                         && b.DiaSemanaNumero == ranura.Dia
                         && Math.Abs(b.DuracionHoras - ranura.Horas) < 0.001
-                        && string.Equals(b.Franja, ranura.Franja, StringComparison.OrdinalIgnoreCase));
+                        && (string.Equals(b.Franja, ranura.Franja, StringComparison.OrdinalIgnoreCase)
+                            || (ranura.Dia == 6 && string.Equals(ranura.Franja, AgFranjaJornada.MANANA, StringComparison.OrdinalIgnoreCase) && string.Equals(b.Franja, "6M", StringComparison.OrdinalIgnoreCase))
+                            || (ranura.Dia == 6 && string.Equals(ranura.Franja, AgFranjaJornada.TARDE, StringComparison.OrdinalIgnoreCase) && string.Equals(b.Franja, "6T", StringComparison.OrdinalIgnoreCase))));
 
                     if (existeBloque)
                     {
@@ -154,7 +158,9 @@ namespace ConversorPDF.XLL.Academic.Domain.Models.Genetica
                         {
                             queryDelDia = queryDelDia.Where(b =>
                                 string.Equals(b.Franja, AgFranjaJornada.MANANA, StringComparison.OrdinalIgnoreCase)
-                                || string.Equals(b.Franja, AgFranjaJornada.TARDE, StringComparison.OrdinalIgnoreCase));
+                                || string.Equals(b.Franja, AgFranjaJornada.TARDE, StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(b.Franja, "6M", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(b.Franja, "6T", StringComparison.OrdinalIgnoreCase));
                         }
 
                         var delDia = queryDelDia

@@ -366,5 +366,32 @@ namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
             op.Carriles[0].Select(r => r.Dia).Should().BeEquivalentTo(new[] { 5, 6 });
             op.Carriles[1].Select(r => r.Dia).Should().BeEquivalentTo(new[] { 3, 4, 7 });
         }
+
+        [Fact]
+        public void Resolver_JueDom_DesdeVieDom_ProduceParticionCatalogo5_6M_4_6T_7()
+        {
+            // FASE 2449: VIE-DOM escala deterministamente a JUE-DOM y resuelve 5,6M|4,6T,7
+            AgEscaleraVentanas.Siguiente("VIE-DOM").Should().Be("JUE-DOM");
+
+            var ranuras = new List<AgRanura>
+            {
+                new AgRanura(4, AgFranjaJornada.NOCHE, 4.0),
+                new AgRanura(5, AgFranjaJornada.NOCHE, 4.0),
+                new AgRanura(6, AgFranjaJornada.MANANA, 4.0),
+                new AgRanura(6, AgFranjaJornada.TARDE, 4.0),
+                new AgRanura(7, AgFranjaJornada.NOCHE, 4.0)
+            };
+            var patrones = new List<string> { "5,6,7", "VIE-DOM" };
+
+            var op = AgOpcionesParticion.Resolver("JUE-DOM", ranuras, patrones);
+
+            op.Should().NotBeNull();
+            op.CarrilesTexto.Should().Be("5,6M|4,6T,7");
+            op.Carriles.Should().HaveCount(2);
+            op.Carriles[0].Select(r => r.Dia).Should().BeEquivalentTo(new[] { 5, 6 });
+            op.Carriles[0].Any(r => r.Dia == 6 && r.Franja == AgFranjaJornada.MANANA).Should().BeTrue();
+            op.Carriles[1].Select(r => r.Dia).Should().BeEquivalentTo(new[] { 4, 6, 7 });
+            op.Carriles[1].Any(r => r.Dia == 6 && r.Franja == AgFranjaJornada.TARDE).Should().BeTrue();
+        }
     }
 }

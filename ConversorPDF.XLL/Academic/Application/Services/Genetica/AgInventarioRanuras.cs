@@ -58,7 +58,8 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
             }
 
             var genesCohorte = (ind.Genes != null)
-                ? ind.Genes.Where(g => g.EsVacante == 0 && string.Equals(AgCalendarioConflictos.Cohorte(g), cohorte ?? string.Empty, StringComparison.Ordinal)).ToList()
+                ? ind.Genes.Where(g => g.EsVacante == 0 && (string.Equals(AgCalendarioConflictos.Cohorte(g), cohorte ?? string.Empty, StringComparison.Ordinal)
+                    || string.Equals($"{g.Semestre}-{g.Grupo}", cohorte ?? string.Empty, StringComparison.OrdinalIgnoreCase))).ToList()
                 : new List<AgGen>();
 
             var idsAulas = genesCohorte.Select(g => g.IdAula).Where(id => id > 0).Distinct().ToList();
