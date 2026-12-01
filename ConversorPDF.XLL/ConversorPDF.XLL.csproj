@@ -17,9 +17,9 @@
     <ExcelDnaCreate64BitAddIn>true</ExcelDnaCreate64BitAddIn>
     <!-- Excluir dependencias que no existen en .NET 4.8 y no deben empaquetarse -->
     <ExcelDnaExcludedDependencies>Microsoft.Bcl.HashCode.dll</ExcelDnaExcludedDependencies>
-    <Version>1.6.4.52</Version>
-    <AssemblyVersion>1.6.4.52</AssemblyVersion>
-    <FileVersion>1.6.4.52</FileVersion>
+    <Version>1.6.4.53</Version>
+    <AssemblyVersion>1.6.4.53</AssemblyVersion>
+    <FileVersion>1.6.4.53</FileVersion>
     <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|x64' ">
@@ -554,6 +554,8 @@
     <Compile Include="Academic\Domain\Models\Genetica\VentanaSemestre.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgAula.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgAulaAsignatura.cs" />
+    <Compile Include="Academic\Domain\Models\Genetica\AgModoPatronUnDia.cs" />
+    <Compile Include="Academic\Domain\Models\Genetica\AgPatronDiasMinimos.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgReclasificacionPatron.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgBloqueHorario.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgCorrida.cs" />
@@ -774,6 +776,7 @@
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV82_AddAgCandidatoPlanAprobado.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV83_AddAgPeriodoVentanaAuditoria.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV84_AddAgCorridaVacantesConsentidas.cs" />
+    <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV85_NormalizarDiasPatronUnDia.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgCandidatoPlanAprobado.cs" />
     <Compile Include="Academic\Domain\Interfaces\IAgCandidatoPlanAprobadoRepository.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Repositories\AgCandidatoPlanAprobadoRepository.cs" />
