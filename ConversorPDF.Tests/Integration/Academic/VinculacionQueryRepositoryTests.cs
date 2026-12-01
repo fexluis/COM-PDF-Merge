@@ -89,6 +89,35 @@ namespace ConversorPDF.Tests.Integration.Academic
             result.Value.Should().HaveCount(2);
         }
 
+        [Theory]
+        [InlineData("I")]
+        [InlineData("II")]
+        [InlineData("III")]
+        [InlineData("IV")]
+        [InlineData("V")]
+        [InlineData("VI")]
+        [InlineData("VII")]
+        [InlineData("VIII")]
+        [InlineData("IX")]
+        [InlineData("X")]
+        public async Task GetSesionesAsync_FiltroPorSemestreBase_IncluyeSoloSusGrupos(string semestre)
+        {
+            _conn.Execute("DELETE FROM sesiones; DELETE FROM vinculaciones;");
+            var romanos = new[] { "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X" };
+            var vinculaciones = romanos.SelectMany(romano => new[] { romano, $"{romano}-A", $" {romano.ToLowerInvariant()} - B " })
+                .Select((codigo, indice) => new { Id = indice + 1, Semestre = codigo });
+            _conn.Execute("INSERT INTO vinculaciones VALUES (@Id, 1, 1, 1, @Semestre, 1, 1, 24);", vinculaciones);
+            _conn.Execute(@"INSERT INTO sesiones SELECT id, id, 1, '2026-05-08', 'VIERNES|8', 8, 0 FROM vinculaciones;");
+
+            var result = await _repo.GetSesionesAsync(idSede: null, idTercero: null, idPeriodo: null,
+                idPrograma: null, modalidadPrograma: null, subunidad: null, semestre: semestre, soloViaticas: false,
+                fechaDesde: null, fechaHasta: null, limit: 100, offset: 0, ct: CancellationToken.None);
+
+            result.IsSuccess.Should().BeTrue(result.IsFailure ? result.Error : string.Empty);
+            result.Value.Select(s => s.Semestre).Should().BeEquivalentTo(
+                new[] { semestre, $"{semestre}-A", $" {semestre.ToLowerInvariant()} - B " });
+        }
+
         [Fact]
         public async Task GetSesionesAsync_FiltroPorFechaDesde_RetornaSoloPosteriores()
         {

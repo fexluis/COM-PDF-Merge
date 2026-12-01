@@ -1908,5 +1908,164 @@ namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
             individuo.Violaciones.Should().NotContain(v => v.Regla == AgReglaViolacion.R15_VacanteExcedida);
             individuo.HardViolations.Should().Be(0);
         }
+
+        [Fact]
+        public void Evaluar_WhenCruceMismaCohorteConVacante_ShouldEmitirR2R3YR4Consistentemente()
+        {
+            // Arrange (Fase 2618 / D11 / Fase 2620): una vacante sigue ocupando aula y cohorte;
+            // si choca el 2027-02-11 con una asignatura real en misma aula/cohorte/franja, R2, R3 y R4 deben emitir de forma coherente.
+            var contexto = new AgContexto();
+            contexto.MaxVacantesForzadas = 10;
+            contexto.Ventana = VentanaSemestre.Crear(1, "2027-1", new DateTime(2027, 2, 1), new DateTime(2027, 6, 30), AgOrigenVentana.Presencial).Value;
+            contexto.AulasPorId[10] = new AgAula { Id = 10, IdSede = 1, IdPrograma = 1, Semestre = "I", Grupo = "A", Estado = AgEstadoAula.Disponible };
+            contexto.RegistrarDocenteHabilitado(100, 1, 32, "I");
+            contexto.BloquesPorId[4] = CrearBloque(4, diaSemana: 4, horaInicio: "18:00", horaFin: "22:00", franja: "NOCHE");
+
+            var fechaChoque = new DateTime(2027, 2, 11);
+            var individuo = new AgIndividuo();
+            individuo.Genes.Add(new AgGen
+            {
+                Id = 1,
+                IdAsignatura = 32,
+                IdPrograma = 1,
+                IdSede = 1,
+                Semestre = "I",
+                Grupo = "A",
+                IdAula = 10,
+                IdBloqueHorario = 4,
+                DiaSemana = 4,
+                IdTercero = 100,
+                EsVacante = 0,
+                DiasPatron = "4,5",
+                FechaInicioEstimada = fechaChoque,
+                FechaFinEstimada = fechaChoque,
+                FechasGen = new List<DateTime> { fechaChoque },
+                HorasGen = 4.0
+            });
+            individuo.Genes.Add(new AgGen
+            {
+                Id = 2,
+                IdAsignatura = 33,
+                IdPrograma = 1,
+                IdSede = 1,
+                Semestre = "I",
+                Grupo = "A",
+                IdAula = 10,
+                IdBloqueHorario = 4,
+                DiaSemana = 4,
+                IdTercero = 0,
+                EsVacante = 1,
+                MotivoVacante = AgMotivoVacante.SIN_CANDIDATOS.Codigo(),
+                DiasPatron = "4,5",
+                FechaInicioEstimada = fechaChoque,
+                FechaFinEstimada = fechaChoque,
+                FechasGen = new List<DateTime> { fechaChoque },
+                HorasGen = 4.0
+            });
+
+            // Act
+            _sut.Evaluar(individuo, contexto, incluirDetalleJson: true);
+
+            // Assert
+            individuo.Violaciones.Should().Contain(v => v.Regla == AgReglaViolacion.R2_SuperposicionAula && v.EsDura);
+            individuo.Violaciones.Should().Contain(v => v.Regla == AgReglaViolacion.R3_SuperposicionGrupo && v.EsDura);
+            individuo.Violaciones.Should().Contain(v => v.Regla == AgReglaViolacion.R4_DosAsignaturasMismoDia && v.EsDura);
+
+            // Fase 2619: verificar que el formateo forense [AG-HARD] resuelve índices desde DetalleJson y expone campos completos
+            var vR2 = individuo.Violaciones.First(v => v.Regla == AgReglaViolacion.R2_SuperposicionAula);
+            string lineaForense = AgGeneradorHorarios.FormatearLineaHardForense(1, vR2, individuo.Genes, contexto);
+            lineaForense.Should().Contain("asig=32");
+            lineaForense.Should().Contain("asig=33");
+            lineaForense.Should().Contain("vacante=1");
+            lineaForense.Should().Contain("motivo=SIN_CANDIDATOS");
+            lineaForense.Should().Contain("patron=4,5");
+            lineaForense.Should().Contain("bloque=4");
+            lineaForense.Should().Contain("fechas=[2027-02-11]");
+            lineaForense.Should().Contain("cohorte=I/A/P1");
+        }
+
+        [Fact]
+        public void Evaluar_WhenVacanteEnCuarentenaSinPlanOleadaOSinBloqueNivel_ShouldEmitirR7EstructuralYNoR2R3R4()
+        {
+            // Arrange (Fase 2624 #6 / D11): vacantes estructurales en cuarentena (SIN_PLAN_OLEADA / SIN_BLOQUE_NIVEL)
+            // no participan en el calendario de ocupación R2/R3/R4; emiten R7_CoberturaHorariaIncompleta estructural.
+            var contexto = new AgContexto();
+            contexto.MaxVacantesForzadas = 10;
+            contexto.Ventana = VentanaSemestre.Crear(1, "2027-1", new DateTime(2027, 2, 1), new DateTime(2027, 6, 30), AgOrigenVentana.Presencial).Value;
+            contexto.AulasPorId[10] = new AgAula { Id = 10, IdSede = 1, IdPrograma = 1, Semestre = "I", Grupo = "A", Estado = AgEstadoAula.Disponible };
+            contexto.RegistrarDocenteHabilitado(100, 1, 32, "I");
+            contexto.BloquesPorId[4] = CrearBloque(4, diaSemana: 4, horaInicio: "18:00", horaFin: "22:00", franja: "NOCHE");
+
+            var fecha = new DateTime(2027, 2, 11);
+            var individuo = new AgIndividuo();
+            individuo.Genes.Add(new AgGen
+            {
+                Id = 1,
+                IdAsignatura = 32,
+                IdPrograma = 1,
+                IdSede = 1,
+                Semestre = "I",
+                Grupo = "A",
+                IdAula = 10,
+                IdBloqueHorario = 4,
+                DiaSemana = 4,
+                IdTercero = 100,
+                EsVacante = 0,
+                DiasPatron = "4,5",
+                FechaInicioEstimada = fecha,
+                FechaFinEstimada = fecha,
+                FechasGen = new List<DateTime> { fecha },
+                HorasGen = 4.0
+            });
+            individuo.Genes.Add(new AgGen
+            {
+                Id = 2,
+                IdAsignatura = 33,
+                IdPrograma = 1,
+                IdSede = 1,
+                Semestre = "I",
+                Grupo = "A",
+                IdAula = 10,
+                IdBloqueHorario = 0,
+                DiaSemana = 4,
+                IdTercero = 0,
+                EsVacante = 1,
+                Estado = AgEstadoGen.Incompleto,
+                MotivoVacante = AgMotivoVacante.SIN_PLAN_OLEADA.Codigo(),
+                FechaInicioEstimada = fecha,
+                FechaFinEstimada = fecha,
+                FechasGen = new List<DateTime> { fecha },
+                HorasGen = 4.0
+            });
+            individuo.Genes.Add(new AgGen
+            {
+                Id = 3,
+                IdAsignatura = 34,
+                IdPrograma = 1,
+                IdSede = 1,
+                Semestre = "I",
+                Grupo = "A",
+                IdAula = 10,
+                IdBloqueHorario = 0,
+                DiaSemana = 4,
+                IdTercero = 0,
+                EsVacante = 1,
+                Estado = AgEstadoGen.Incompleto,
+                MotivoVacante = AgMotivoVacante.SIN_BLOQUE_NIVEL.Codigo(),
+                FechaInicioEstimada = fecha,
+                FechaFinEstimada = fecha,
+                FechasGen = new List<DateTime> { fecha },
+                HorasGen = 4.0
+            });
+
+            // Act
+            _sut.Evaluar(individuo, contexto);
+
+            // Assert
+            individuo.Violaciones.Should().NotContain(v => v.Regla == AgReglaViolacion.R2_SuperposicionAula);
+            individuo.Violaciones.Should().NotContain(v => v.Regla == AgReglaViolacion.R3_SuperposicionGrupo);
+            individuo.Violaciones.Should().NotContain(v => v.Regla == AgReglaViolacion.R4_DosAsignaturasMismoDia);
+            individuo.Violaciones.Count(v => v.Regla == AgReglaViolacion.R7_CoberturaHorariaIncompleta && v.EsDura).Should().Be(2);
+        }
     }
 }

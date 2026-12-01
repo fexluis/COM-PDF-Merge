@@ -259,34 +259,11 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                             LoggerHelper.Debug($"[AG-RANURAS-TMP] FABRICA_CACHE_MISS corrida={idCorrida} aula={aula.Id} ref={aula.AulaRef} dias={aula.DiasVentana} jornada={aula.Jornada} plazo={fInicioVentana:yyyy-MM-dd}..{fFinVentana:yyyy-MM-dd} " +
                                 "demanda=" + string.Join(";", itemsPlan.Select(p => $"{p.IdAsignatura}:{p.Horas}h:orden={p.OrdenCurricular}")) + " patrones=" + huellaPatrones);
                         }
-                        var patronesPlan = new Dictionary<int, string>();
-                        foreach (var it in itemsPlan)
-                        {
-                            string dp = ObtenerDiasPatron(it.IdAsignatura);
-                            if (!string.IsNullOrWhiteSpace(dp))
-                            {
-                                var aaIt = (aula != null && contexto.AulaAsignaturaPorAulaAsig != null && contexto.AulaAsignaturaPorAulaAsig.Count > 0)
-                                    ? (contexto.AulaAsignaturaPorAulaAsig.TryGetValue((aula.Id, it.IdAsignatura), out var exact) ? exact : null)
-                                    : (contexto.AulaAsignaturasPorId != null && contexto.AulaAsignaturasPorId.Count > 0 && contexto.AulaAsignaturasPorId.TryGetValue(it.IdAsignatura, out var def) ? def
-                                       : contexto.AulaAsignaturas?.FirstOrDefault(x => (aula == null || x.IdAula == aula.Id) && x.IdAsignatura == it.IdAsignatura));
-
-                                if (aaIt != null && !string.Equals(aaIt.OrigenPatron, "LEGADO", StringComparison.OrdinalIgnoreCase))
-                                {
-                                    var v = AgCarriles.Ventana(aula.DiasVentana);
-                                    var d = AgCarriles.Ventana(dp);
-                                    if (v != null && v.Count == 5 && d != null && d.Count == 1)
-                                    {
-                                        var diasK = AgPlanificadorPatronSemanal.DiasKDe(aaIt, aula, 0);
-                                        if (diasK != null && diasK.Count > 1)
-                                        {
-                                            dp = string.Join(",", diasK);
-                                        }
-                                    }
-                                }
-
-                                patronesPlan[it.IdAsignatura] = dp;
-                            }
-                        }
+                        // Fase 2615 / Fase 2621: Normalización pre-plan canónica compartida con AgValidadorVentana
+                        var patronesPlan = PrepararPatronesPlan(
+                            aula,
+                            itemsPlan.Select(it => (it.IdAsignatura, ObtenerDiasPatron(it.IdAsignatura))),
+                            contexto);
 
                         planRes = _planificadorOleadas.Construir(
                             itemsPlan,
@@ -334,6 +311,17 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                 }
 
                 int idxAsig = 0;
+                // Fase 2623 / Fase 2634 / Fase 2653: Agenda de ocupación por intervalo real (Fecha, Inicio, Fin, Franja)
+                // sembrada con las sesiones conservadas del aula para impedir que la ruta fallback asigne fechas ya ocupadas
+                var agendaOcupacionAula = new HashSet<(DateTime Fecha, TimeSpan Inicio, TimeSpan Fin, string Franja)>();
+                if (aula != null && contexto.SesionesConservadas != null)
+                {
+                    foreach (var fija in contexto.SesionesConservadas
+                        .Where(s => s != null && s.Clave != null && s.Clave.IdAula == aula.Id && s.Inicio < s.Fin))
+                    {
+                        agendaOcupacionAula.Add((fija.Fecha.Date, fija.Inicio, fija.Fin, string.Empty));
+                    }
+                }
                 foreach (var asig in asigsOrdenadas)
                 {
                     // Seleccionar docente del pool habilitado (Fase 295 / Fase 462)
@@ -425,38 +413,99 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                     List<int> diasK;
                     IReadOnlyList<AgRanura> ranurasPatron = null;
                     IReadOnlyList<AgSesionPlanificada> sesionesPlanificadas = null;
+                    bool planSingletonInvalido = false;
                     if (mapaPlanes != null && mapaPlanes.TryGetValue(asig.Id, out var planOleada))
                     {
                         fechaInicio = planOleada.FechaInicio;
                         fechaFin = planOleada.FechaFin;
                         diasK = planOleada.DiasPatron.ToList();
-                        bool patronExpandido = false;
-                        // Fase 2436 / Fase 2440 / Fase 2592 / Fase 2595: Guardia final universal contra singleton en diasK e invalidación de plan fechado
-                        if (AgPatronDiasMinimos.EsInsuficiente(diasK) && aula != null && !string.IsNullOrWhiteSpace(aula.DiasVentana))
+                        bool planTieneFechas = planOleada.Sesiones != null && planOleada.Sesiones.Count > 0;
+                        bool planTieneDosDias = !AgPatronDiasMinimos.EsInsuficiente(diasK);
+
+                        if (planTieneFechas)
                         {
-                            var vAula = AgCarriles.Ventana(aula.DiasVentana);
-                            if (vAula.Count >= AgPatronDiasMinimos.MinimoDias)
+                            // Fase 2616 / Fase 2622: Conservar secuencia fechada del planificador filtrando RanurasPatron
+                            // exclusivamente a ranuras que realmente tienen sesiones (evita genes fantasma con FechasGen=0 / HorasGen=0).
+                            var ranurasConSesiones = (planOleada.RanurasPatron ?? new List<AgRanura>())
+                                .Where(r => planOleada.Sesiones.Any(s => s.Ranura.Equals(r)))
+                                .ToList();
+
+                            ranurasPatron = ranurasConSesiones.Count > 0
+                                ? ranurasConSesiones
+                                : planOleada.Sesiones.Select(s => s.Ranura).Distinct().ToList();
+
+                            // Fase 2642 / Fase 2643 / Fase 2644: Validar dominio ISO [1..7], pertenencia a la ventana del aula
+                            // e igualdad exacta de conjuntos entre diasK y ranuras fechadas reales (única excepción: sábado 6M+6T).
+                            var ventanaAulaPlan = aula != null && !string.IsNullOrWhiteSpace(aula.DiasVentana)
+                                ? AgCarriles.Ventana(aula.DiasVentana)
+                                : null;
+
+                            bool diasKOrigenValido = diasK.Count > 0
+                                && diasK.All(d => d >= 1 && d <= 7)
+                                && (ventanaAulaPlan == null || ventanaAulaPlan.Count == 0 || diasK.All(ventanaAulaPlan.Contains));
+
+                            // Si el plan proviene de una banda válida más amplia (ej. 8h = 2 sesiones en banda de 3 días {1,2,5}),
+                            // alinear diasK a los días reales con sesiones solo cuando esos días ya cumplen >=2 días distintos
+                            // y pertenecen a diasK; nunca estrechar un patrón a 1 solo día (como {6,7} -> {6}).
+                            if (diasKOrigenValido && ranurasPatron.Count >= AgPatronDiasMinimos.MinimoDias)
                             {
-                                var normalizados = AgPatronDiasMinimos.Normalizar(diasK, vAula, completar: true);
-                                if (normalizados.Count >= AgPatronDiasMinimos.MinimoDias)
+                                var diasRealesConSesiones = ranurasPatron
+                                    .Select(r => r.Dia)
+                                    .Distinct()
+                                    .OrderBy(d => d)
+                                    .ToList();
+                                if (diasRealesConSesiones.Count >= AgPatronDiasMinimos.MinimoDias
+                                    && diasRealesConSesiones.Count < diasK.Distinct().Count()
+                                    && diasRealesConSesiones.All(diasK.Contains))
                                 {
-                                    diasK = normalizados.ToList();
-
-                                    ranurasPatron = AgRanuras.PorVentana(
-                                        aula.DiasVentana, contexto.Bloques, aula.Jornada, horasEfectivas)
-                                        .Where(r => normalizados.Contains(r.Dia))
-                                        .ToList();
-
-                                    patronExpandido = true;
+                                    diasK = diasRealesConSesiones;
                                 }
                             }
+
+                            if (!diasKOrigenValido || !CumpleDiasMinimosReales(diasK, ranurasPatron, ventanaAulaPlan))
+                            {
+                                planSingletonInvalido = true;
+                                asigsInfactibles.Add(asig.Id);
+                                esVacante = 1;
+                                motivoVacante = AgMotivoVacante.SIN_PLAN_OLEADA.Codigo();
+                                if (contexto.IdTerceroVacante > 0)
+                                {
+                                    idDocente = contexto.IdTerceroVacante;
+                                }
+                                LoggerHelper.WarningLimitado(
+                                    $"PlanSingletonInvalido|{contexto?.IdCorrida}|{idAula}|{asig.Id}",
+                                    $"[Fabrica] Aula {idAula} asig {asig.Id}: plan fechado incoherente, fuera de ventana o sin 2 días reales (diasK=[{string.Join(",", diasK)}], ranuras=[{string.Join(",", ranurasPatron.Select(r => $"{r.Dia}:{r.Franja}"))}], ventana='{aula?.DiasVentana}'); cuarentena SIN_PLAN_OLEADA.");
+                            }
+
+                            sesionesPlanificadas = planOleada.Sesiones;
                         }
-                        if (ranurasPatron == null || ranurasPatron.Count == 0)
+                        else
                         {
-                            ranurasPatron = planOleada.RanurasPatron;
+                            // Fase 2616 / Fase 2623: El resguardo post-plan solo aplica cuando no existen sesiones fechadas
+                            if (!planTieneDosDias && aula != null && !string.IsNullOrWhiteSpace(aula.DiasVentana))
+                            {
+                                var vAula = AgCarriles.Ventana(aula.DiasVentana);
+                                if (vAula.Count >= AgPatronDiasMinimos.MinimoDias)
+                                {
+                                    var normalizados = AgPatronDiasMinimos.Normalizar(diasK, vAula, completar: true);
+                                    if (normalizados.Count >= AgPatronDiasMinimos.MinimoDias)
+                                    {
+                                        diasK = normalizados.ToList();
+
+                                        ranurasPatron = AgRanuras.PorVentana(
+                                            aula.DiasVentana, contexto.Bloques, aula.Jornada, horasEfectivas)
+                                            .Where(r => normalizados.Contains(r.Dia))
+                                            .ToList();
+                                    }
+                                }
+                            }
+
+                            if (ranurasPatron == null || ranurasPatron.Count == 0)
+                            {
+                                ranurasPatron = planOleada.RanurasPatron;
+                            }
+                            sesionesPlanificadas = null;
                         }
-                        // Fase 2595: Si el patrón fue expandido de 1 a 2 días, las sesiones fechadas originales (de 1 día) quedan invalidadas para recalcular fechas por ranura
-                        sesionesPlanificadas = patronExpandido ? null : planOleada.Sesiones;
                     }
                     else
                     {
@@ -490,8 +539,33 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                                 || (diasVentana != null && diasVentana.Count == 5 && ranurasPatron.Select(r => r.Dia).Distinct().Count() == 1))))
                         {
                             ranurasPatron = AgPlanificadorPatronSemanal.RanurasDe(aa, aula, idxAsig, contexto.Bloques, horasEfectivas);
+                            // Fase 2647: Al reemplazar ranurasPatron desde RanurasDe, sincronizar diasK con las ranuras recién resueltas
+                            diasK = ranurasPatron.Select(r => r.Dia).Distinct().OrderBy(d => d).ToList();
                             sesionesPlanificadas = null;
                         }
+                    }
+
+                    // Fase 2632 / Fase 2647: Aplicar la validación conjunta exacta (diasK, ranurasPatron, ventana)
+                    // también en la ruta fallback sin sesiones fechadas para impedir incoherencias como 6,7+[6M,6T], 4,9 o días fuera de ventana.
+                    var ventanaFallback = aula != null && !string.IsNullOrWhiteSpace(aula.DiasVentana)
+                        ? AgCarriles.Ventana(aula.DiasVentana)
+                        : null;
+                    if (!planSingletonInvalido
+                        && ranurasPatron != null
+                        && ranurasPatron.Count > 0
+                        && !CumpleDiasMinimosReales(diasK, ranurasPatron, ventanaFallback))
+                    {
+                        planSingletonInvalido = true;
+                        asigsInfactibles.Add(asig.Id);
+                        esVacante = 1;
+                        motivoVacante = AgMotivoVacante.SIN_PLAN_OLEADA.Codigo();
+                        if (contexto.IdTerceroVacante > 0)
+                        {
+                            idDocente = contexto.IdTerceroVacante;
+                        }
+                        LoggerHelper.WarningLimitado(
+                            $"PlanSingletonFallbackInvalido|{contexto?.IdCorrida}|{idAula}|{asig.Id}",
+                            $"[Fabrica] Aula {idAula} asig {asig.Id}: patrón fallback incoherente, fuera de ventana o sin 2 días reales (diasK=[{string.Join(",", diasK)}], ranuras=[{string.Join(",", ranurasPatron.Select(r => $"{r.Dia}:{r.Franja}"))}], ventana='{aula?.DiasVentana}'); cuarentena SIN_PLAN_OLEADA.");
                     }
 
                     if (ranurasPatron != null && ranurasPatron.Count > 0)
@@ -514,8 +588,11 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                             }
                         }
 
-                        // Fase 1168: Distinct para evitar dias_patron duplicados (ej. "6,6")
-                        string strDiasPatron = string.Join(",", ranurasPatron.Select(r => r.Dia).Distinct());
+                        // Fase 1168 / Fase 2622: Distinct para evitar duplicados ("6,6") y conservar planOleada.DiasPatron cuando hay plan fechado
+                        string strDiasPatron = (tienePlanFechadoValido && diasK != null && diasK.Count > 0)
+                            ? string.Join(",", diasK.Distinct())
+                            : string.Join(",", ranurasPatron.Select(r => r.Dia).Distinct());
+                        bool huboGenOmitido = false;
                         for (int i = 0; i < nRan; i++)
                         {
                             var ranura = ranurasPatron[i];
@@ -618,34 +695,157 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                                     $"[Fabrica] Aula {gen.IdAula}: sin bloque de {horasEfectivas}h para día {diaIso} franja '{ranura.Franja}'; gen en cuarentena (I6).");
                             }
 
-                            // Fechas específicas precalculadas por ranura
-                            gen.FechasGen = sesionesPlanificadas != null && sesionesPlanificadas.Count > 0
-                                ? sesionesPlanificadas.Where(s => s.Ranura.Equals(ranura)).Select(s => s.Fecha).OrderBy(d => d).ToList()
-                                : AgPlanificadorPatronSemanal.FechasDeRanura(diaIso, sesionesRan[i], fechaInicio, fechaFin, contexto.EsFestivo).ToList();
+                            // Fechas específicas precalculadas por ranura (Fase 2622 / Fase 2623)
+                            string franjaNorm = (ranura.Franja ?? string.Empty).Trim().ToUpperInvariant();
+                            if (sesionesPlanificadas != null && sesionesPlanificadas.Count > 0)
+                            {
+                                gen.FechasGen = sesionesPlanificadas
+                                    .Where(s => s.Ranura.Equals(ranura))
+                                    .Select(s => s.Fecha)
+                                    .OrderBy(d => d)
+                                    .ToList();
+                            }
+                            else
+                            {
+                                // Ruta fallback sin sesiones fechadas: respetar agenda de ocupación por intervalo real (Fecha, Inicio, Fin) del aula (Fase 2634)
+                                var fechasLibres = new List<DateTime>();
+                                if (sesionesRan[i] > 0)
+                                {
+                                    var cursorFecha = fechaInicio.Date;
+                                    while (cursorFecha <= fechaFin.Date && fechasLibres.Count < sesionesRan[i])
+                                    {
+                                        int diaCursor = cursorFecha.DayOfWeek == DayOfWeek.Sunday ? 7 : (int)cursorFecha.DayOfWeek;
+                                        if (diaCursor == diaIso
+                                            && !contexto.EsFestivo(cursorFecha)
+                                            && !OcupaEnAgenda(agendaOcupacionAula, cursorFecha, bloqueRanura, franjaNorm))
+                                        {
+                                            fechasLibres.Add(cursorFecha);
+                                        }
+                                        if (cursorFecha == fechaFin.Date) { break; }
+                                        cursorFecha = cursorFecha.AddDays(1);
+                                    }
+                                }
+                                gen.FechasGen = fechasLibres;
+                            }
                             gen.HorasGen = gen.FechasGen.Count * horasEfectivas;
                             if (diagnosticoPrimeraSemilla)
                             {
                                 LoggerHelper.Debug($"[AG-RANURAS-TMP] FABRICA_FECHAS corrida={idCorrida} aula={gen.IdAula} asig={gen.IdAsignatura} dia={diaIso} franja={ranura.Franja} fuente={(sesionesPlanificadas != null && sesionesPlanificadas.Count > 0 ? "plan_fechado" : "calendario_legacy")} fechas={gen.FechasGen.Count}");
                             }
 
-                            // Fase 1099: la cuarentena I1 anula bloque y estado para impedir materialización indebida
-                            if (cohorteSinPlan)
+                            // Fase 2622 / Fase 2627 / Fase 2633 / Fase 2649: Defensa universal anti-fantasma (plan fechado y ruta fallback).
+                            // Ningún gen no cuarentenado puede emitirse con FechasGen vacío o HorasGen <= 0;
+                            // si ocurre, se limpia FechasGen/HorasGen, se marca huboGenOmitido para cuarentenar y se omite.
+                            if (!cohorteSinPlan && !planSingletonInvalido && (gen.FechasGen == null || gen.FechasGen.Count == 0 || gen.HorasGen <= 0))
                             {
                                 gen.IdBloqueHorario = 0;
                                 gen.DiasPatron = string.Empty;
+                                gen.EsVacante = 1;
                                 gen.Estado = AgEstadoGen.Incompleto;
-                                if (aula == null || string.IsNullOrWhiteSpace(aula.DiasVentana) || gen.MotivoVacante != AgMotivoVacante.SIN_BLOQUE_NIVEL.Codigo())
+                                gen.MotivoVacante = AgMotivoVacante.SIN_PLAN_OLEADA.Codigo();
+                                gen.FechasGen = new List<DateTime>();
+                                gen.HorasGen = 0;
+                                huboGenOmitido = true;
+                                asigsInfactibles.Add(asig.Id);
+                                LoggerHelper.WarningLimitado(
+                                    $"GenFantasmaOmitido|{contexto?.IdCorrida}|{idAula}|{asig.Id}|{diaIso}|{ranura.Franja}",
+                                    $"[Fabrica] Aula {idAula} asig {asig.Id}: ranura D{diaIso}/{ranura.Franja} sin fechas disponibles (fechado={tienePlanFechado}); gen fantasma omitido.");
+                                continue;
+                            }
+
+                            // Fase 1099 / Fase 2623 / Fase 2649: la cuarentena (cohorte sin plan o plan singleton inválido) anula bloque,
+                            // estado, FechasGen y HorasGen (conservando TotalHorasAsignatura para trazabilidad) para impedir materialización indebida.
+                            if (cohorteSinPlan || planSingletonInvalido)
+                            {
+                                gen.IdBloqueHorario = 0;
+                                gen.DiasPatron = string.Empty;
+                                gen.EsVacante = 1;
+                                gen.Estado = AgEstadoGen.Incompleto;
+                                gen.FechasGen = new List<DateTime>();
+                                gen.HorasGen = 0;
+                                if (planSingletonInvalido || aula == null || string.IsNullOrWhiteSpace(aula.DiasVentana) || gen.MotivoVacante != AgMotivoVacante.SIN_BLOQUE_NIVEL.Codigo())
                                 {
                                     gen.MotivoVacante = AgMotivoVacante.SIN_PLAN_OLEADA.Codigo();
+                                }
+                            }
+                            else if (gen.FechasGen != null && bloqueRanura != null)
+                            {
+                                var iniOcup = bloqueRanura.EsHorarioValido ? bloqueRanura.TimeSpanInicio : TimeSpan.Zero;
+                                var finOcup = bloqueRanura.EsHorarioValido ? bloqueRanura.TimeSpanFin : TimeSpan.Zero;
+                                foreach (var fOcup in gen.FechasGen)
+                                {
+                                    agendaOcupacionAula.Add((fOcup.Date, iniOcup, finOcup, franjaNorm));
                                 }
                             }
 
                             individuo.Genes.Add(gen);
                         }
 
-                        // Fase 416 / Fase 432: Verificación constructiva de Invariante I1 (Σ HorasGen == totalHoras)
+                        // Fase 2633 / Fase 2649 / Fase 2657: Si se omitió algún gen fantasma por falta de fechas,
+                        // cuarentenar los genes parciales limpiando FechasGen/HorasGen y reconstruir agendaOcupacionAula
+                        // desde conservadas + genes válidos restantes del aula para liberar fechas de los genes cuarentenados.
+                        if (huboGenOmitido)
+                        {
+                            foreach (var gParcial in individuo.Genes.Where(g => g.ClaveGrupo == claveGrupo))
+                            {
+                                gParcial.IdBloqueHorario = 0;
+                                gParcial.DiasPatron = string.Empty;
+                                gParcial.EsVacante = 1;
+                                gParcial.Estado = AgEstadoGen.Incompleto;
+                                gParcial.MotivoVacante = AgMotivoVacante.SIN_PLAN_OLEADA.Codigo();
+                                gParcial.FechasGen = new List<DateTime>();
+                                gParcial.HorasGen = 0;
+                            }
+
+                            agendaOcupacionAula.Clear();
+                            if (aula != null && contexto.SesionesConservadas != null)
+                            {
+                                foreach (var fija in contexto.SesionesConservadas
+                                    .Where(s => s != null && s.Clave != null && s.Clave.IdAula == aula.Id && s.Inicio < s.Fin))
+                                {
+                                    agendaOcupacionAula.Add((fija.Fecha.Date, fija.Inicio, fija.Fin, string.Empty));
+                                }
+                            }
+
+                            foreach (var gValido in individuo.Genes.Where(g =>
+                                g.IdAula == idAula
+                                && g.IdBloqueHorario > 0
+                                && g.Estado == AgEstadoGen.Valido
+                                && g.FechasGen != null
+                                && g.FechasGen.Count > 0))
+                            {
+                                AgBloqueHorario bGen = null;
+                                if (contexto.BloquesPorId != null)
+                                {
+                                    contexto.BloquesPorId.TryGetValue(gValido.IdBloqueHorario, out bGen);
+                                }
+                                if (bGen == null && contexto.Bloques != null)
+                                {
+                                    bGen = contexto.Bloques.FirstOrDefault(b => b.Id == gValido.IdBloqueHorario);
+                                }
+                                if (bGen == null)
+                                {
+                                    continue;
+                                }
+
+                                var iniGen = bGen.EsHorarioValido ? bGen.TimeSpanInicio : TimeSpan.Zero;
+                                var finGen = bGen.EsHorarioValido ? bGen.TimeSpanFin : TimeSpan.Zero;
+                                string franjaGen = (bGen.Franja ?? string.Empty).Trim().ToUpperInvariant();
+                                foreach (var fGen in gValido.FechasGen)
+                                {
+                                    agendaOcupacionAula.Add((fGen.Date, iniGen, finGen, franjaGen));
+                                }
+                            }
+                        }
+
+                        // Fase 416 / Fase 432 / Fase 2633 / Fase 2638: Verificación constructiva de Invariante I1 (Σ HorasGen == totalHoras).
+                        // Solo se ajusta cuando no hubo genes omitidos ni cuarentena (planSingletonInvalido / cohorteSinPlan)
+                        // para no inflar HorasGen en genes inválidos ni desacoplar HorasGen de FechasGen.
                         double sumaG = individuo.Genes.Where(g => g.ClaveGrupo == claveGrupo).Sum(g => g.HorasGen);
-                        if (Math.Abs(sumaG - totalHoras) > 0.001)
+                        if (!huboGenOmitido
+                            && !planSingletonInvalido
+                            && !cohorteSinPlan
+                            && Math.Abs(sumaG - totalHoras) > 0.001)
                         {
                             LoggerHelper.WarningLimitado(
                                 $"InvarianteI1RanurasAjuste|{claveGrupo}",
@@ -989,6 +1189,202 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                 }
             }
             return individuo;
+        }
+
+        /// <summary>
+        /// Verifica la invariante de días reales mínimos sobre las ranuras efectivas de una asignatura (Fase 2632 / Fase 2639).
+        /// Exige al menos 2 ranuras distintas (Dia, Franja) con Horas &gt; 0 y al menos 2 días ISO distintos reales,
+        /// salvo la excepción canónica de sábado doble franja (6M+6T: todas las ranuras en día 6 con &gt;=2 franjas distintas).
+        /// </summary>
+        internal static bool CumpleDiasMinimosReales(IReadOnlyList<AgRanura> ranuras)
+        {
+            if (ranuras == null)
+            {
+                return false;
+            }
+
+            var validas = ranuras
+                .Where(r => r != null && r.Dia >= 1 && r.Dia <= 7 && r.Horas > 0)
+                .ToList();
+
+            int ranurasDistintas = validas
+                .Select(r => (r.Dia, Franja: (r.Franja ?? string.Empty).Trim().ToUpperInvariant()))
+                .Distinct()
+                .Count();
+
+            if (ranurasDistintas < AgPatronDiasMinimos.MinimoDias)
+            {
+                return false;
+            }
+
+            int diasReales = validas.Select(r => r.Dia).Distinct().Count();
+            if (diasReales >= AgPatronDiasMinimos.MinimoDias)
+            {
+                return true;
+            }
+
+            return diasReales == 1 && validas.All(r => r.Dia == 6);
+        }
+
+        /// <summary>
+        /// Verifica simultáneamente la coherencia exacta de conjuntos entre diasK declarado, ranuras fechadas reales
+        /// y la ventana del aula opcional (Fases 2637, 2639, 2642, 2643, 2644).
+        /// Exige: (1) ranuras válidas distintas &gt;=2 con Horas &gt; 0, (2) todos los días de diasK en rango ISO [1..7]
+        /// y dentro de ventanaAula cuando se suministra, y (3) igualdad exacta de conjuntos entre días de diasK y días
+        /// de ranuras, conservando únicamente la excepción sábado doble franja (diasK={6} y ranuras=[6M, 6T]).
+        /// </summary>
+        internal static bool CumpleDiasMinimosReales(
+            IReadOnlyList<int> diasK,
+            IReadOnlyList<AgRanura> ranuras,
+            IReadOnlyList<int> ventanaAula = null)
+        {
+            if (!CumpleDiasMinimosReales(ranuras))
+            {
+                return false;
+            }
+
+            if (diasK == null || diasK.Count == 0 || !diasK.All(d => d >= 1 && d <= 7))
+            {
+                return false;
+            }
+
+            var validas = ranuras.Where(r => r != null && r.Dia >= 1 && r.Dia <= 7 && r.Horas > 0).ToList();
+            if (ventanaAula != null && ventanaAula.Count > 0)
+            {
+                if (!diasK.All(ventanaAula.Contains) || !validas.All(r => ventanaAula.Contains(r.Dia)))
+                {
+                    return false;
+                }
+            }
+
+            var diasKDistintos = new HashSet<int>(diasK);
+            var diasRanuras = new HashSet<int>(validas.Select(r => r.Dia));
+
+            bool sabadoSimple = diasKDistintos.Count == 1
+                && diasKDistintos.Contains(6)
+                && diasRanuras.Count == 1
+                && diasRanuras.Contains(6);
+
+            if (diasRanuras.Count < AgPatronDiasMinimos.MinimoDias && !sabadoSimple)
+            {
+                return false;
+            }
+
+            return diasKDistintos.SetEquals(diasRanuras);
+        }
+
+        /// <summary>
+        /// Evalúa si una fecha y bloque horario colisionan con la agenda de ocupación del aula (Fase 2634 / Fase 2648).
+        /// Cuando ambos bloques tienen horario válido, decide exclusivamente por intersección de intervalos [Inicio, Fin),
+        /// evitando falsos bloqueos por etiqueta de franja en intervalos disjuntos (p. ej. MANANA 08–12 vs MANANA 13–17).
+        /// Solo cae a comparación de etiqueta de franja cuando falta información horaria válida.
+        /// </summary>
+        internal static bool OcupaEnAgenda(
+            IEnumerable<(DateTime Fecha, TimeSpan Inicio, TimeSpan Fin, string Franja)> agenda,
+            DateTime fecha,
+            AgBloqueHorario bloqueRef,
+            string franjaRef)
+        {
+            if (agenda == null)
+            {
+                return false;
+            }
+
+            DateTime dia = fecha.Date;
+            bool refValido = bloqueRef != null && bloqueRef.EsHorarioValido;
+            return agenda.Any(x =>
+            {
+                if (x.Fecha != dia)
+                {
+                    return false;
+                }
+
+                if (refValido && x.Inicio < x.Fin)
+                {
+                    return x.Inicio < bloqueRef.TimeSpanFin && bloqueRef.TimeSpanInicio < x.Fin;
+                }
+
+                return string.Equals(x.Franja, franjaRef, StringComparison.OrdinalIgnoreCase);
+            });
+        }
+
+        /// <summary>
+        /// Normaliza patrones declarados de un aula antes de invocar AgPlanificadorOleadas.Construir (Fase 2615 / Fase 2621).
+        /// Fuente única compartida entre AgValidadorVentana (preflight) y AgFabricaIndividuos (fábrica) para garantizar
+        /// paridad exacta entre el plan validado y el ejecutado:
+        /// 1) Intersecta cada patrón con la ventana del aula (si no tiene días dentro de ventana, lo conserva para detección R8).
+        /// 2) Si tiene 1 día efectivo en ventana de >=2 días (incluyendo LEGADO), expande a >=2 días mediante banda canónica
+        ///    DiasKDe en ventanas de 5 días o AgPatronDiasMinimos.Normalizar determinista en el resto.
+        /// </summary>
+        /// <param name="aula">Aula objetivo con su ventana semanal.</param>
+        /// <param name="patrones">Pares (IdAsignatura, Patron) crudos no automáticos.</param>
+        /// <param name="contexto">Contexto del AG para resolver AgAulaAsignatura (origen de patrón en 5 días).</param>
+        /// <returns>Diccionario normalizado listo para AgPlanificadorOleadas.Construir.</returns>
+        internal static Dictionary<int, string> PrepararPatronesPlan(
+            AgAula aula,
+            IEnumerable<(int IdAsignatura, string Patron)> patrones,
+            AgContexto contexto)
+        {
+            var resultado = new Dictionary<int, string>();
+            if (aula == null || patrones == null)
+            {
+                return resultado;
+            }
+
+            var vPlan = AgCarriles.Ventana(aula.DiasVentana);
+            foreach (var it in patrones)
+            {
+                if (string.IsNullOrWhiteSpace(it.Patron) || resultado.ContainsKey(it.IdAsignatura))
+                {
+                    continue;
+                }
+
+                string dp = it.Patron;
+                if (vPlan != null && vPlan.Count >= AgPatronDiasMinimos.MinimoDias)
+                {
+                    var d = AgCarriles.Ventana(dp);
+                    var dEfectivos = d != null ? d.Where(x => vPlan.Contains(x)).Distinct().ToList() : new List<int>();
+                    // Solo expandir si tiene al menos 1 día efectivo dentro de la ventana y <2 días efectivos;
+                    // si dEfectivos está vacío (patrón completamente fuera de ventana), preservarlo para que R8 lo bloquee.
+                    if (dEfectivos.Count > 0 && AgPatronDiasMinimos.EsInsuficiente(dEfectivos))
+                    {
+                        AgAulaAsignatura aaIt = null;
+                        if (contexto != null)
+                        {
+                            aaIt = (contexto.AulaAsignaturaPorAulaAsig != null && contexto.AulaAsignaturaPorAulaAsig.Count > 0)
+                                ? (contexto.AulaAsignaturaPorAulaAsig.TryGetValue((aula.Id, it.IdAsignatura), out var exact) ? exact : null)
+                                : (contexto.AulaAsignaturasPorId != null && contexto.AulaAsignaturasPorId.Count > 0 && contexto.AulaAsignaturasPorId.TryGetValue(it.IdAsignatura, out var def)
+                                    ? def
+                                    : contexto.AulaAsignaturas?.FirstOrDefault(x => x.IdAula == aula.Id && x.IdAsignatura == it.IdAsignatura));
+                        }
+
+                        IReadOnlyList<int> diasExpandidos = null;
+                        if (aaIt != null && vPlan.Count == 5)
+                        {
+                            // En ventanas de 5 días conservar la banda canónica sin singleton (p. ej. {1,2,5}, {1,4,5}, {2,3}, {3,4})
+                            var diasKCanon = AgPlanificadorPatronSemanal.DiasKDe(aaIt, aula, 0);
+                            if (diasKCanon != null && diasKCanon.Count >= AgPatronDiasMinimos.MinimoDias)
+                            {
+                                diasExpandidos = diasKCanon;
+                            }
+                        }
+
+                        if (diasExpandidos == null || diasExpandidos.Count < AgPatronDiasMinimos.MinimoDias)
+                        {
+                            diasExpandidos = AgPatronDiasMinimos.Normalizar(d, vPlan, completar: true);
+                        }
+
+                        if (diasExpandidos != null && diasExpandidos.Count >= AgPatronDiasMinimos.MinimoDias)
+                        {
+                            dp = string.Join(",", diasExpandidos);
+                        }
+                    }
+                }
+
+                resultado[it.IdAsignatura] = dp;
+            }
+
+            return resultado;
         }
 
         /// <summary>

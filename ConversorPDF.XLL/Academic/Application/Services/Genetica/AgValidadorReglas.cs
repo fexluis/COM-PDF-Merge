@@ -529,6 +529,8 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                                 if (!mismaCohorte)
                                     Registrar(AgReglaViolacion.R7_TerceroOtroGrupoFechaHora, par, mensaje);
                             }
+                            // Política D11 (Fase 927 / Fase 2618): las vacantes representan clases programadas pendientes de docente
+                            // y siguen consumiendo aula y cohorte; R2, R3 y R4 aplican el mismo criterio de ocupación sin excluir EsVacante == 1.
                             if (a.Gen.IdAula > 0 && a.Gen.IdAula == b.Gen.IdAula)
                                 Registrar(AgReglaViolacion.R2_SuperposicionAula, par, mensaje);
                             if (mismaCohorte)
@@ -536,15 +538,22 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                         }
                 }
 
-                // R4
-                foreach (var dia in ocupaciones.Where(o => o.Gen.EsVacante == 0).GroupBy(o => new { Cohorte = AgCalendarioConflictos.Cohorte(o.Gen), o.Fecha }))
+                // R4 (Fase 2618 / D11): Misma política unificada de ocupación que R2/R3; incluye vacantes para impedir
+                // apilamiento de sesiones en la misma franja o exceso del tope diario en una cohorte.
+                foreach (var dia in ocupaciones.GroupBy(o => new { Cohorte = AgCalendarioConflictos.Cohorte(o.Gen), o.Fecha }))
                 {
                     foreach (var franja in dia.GroupBy(o => o.Franja.Trim().ToUpperInvariant()))
+                    {
                         if (franja.Count() > 1)
+                        {
                             Registrar(AgReglaViolacion.R4_DosAsignaturasMismoDia, franja, $"Más de una sesión en la franja {franja.Key} el {dia.Key.Fecha:yyyy-MM-dd}.");
+                        }
+                    }
                     int tope = dia.Key.Fecha.DayOfWeek == DayOfWeek.Saturday ? 2 : 1;
                     if (dia.Select(o => o.Franja.Trim().ToUpperInvariant()).Distinct().Count() > tope)
+                    {
                         Registrar(AgReglaViolacion.R4_DosAsignaturasMismoDia, dia, $"Tope diario excedido el {dia.Key.Fecha:yyyy-MM-dd}.");
+                    }
                 }
 
                 // R7 Externa

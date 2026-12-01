@@ -55,7 +55,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 lblModo = new Label
                 {
                     AutoSize = true,
-                    Location = new Point(620, 12),
+                    Location = new Point(780, 70),
                     Anchor = AnchorStyles.Top | AnchorStyles.Right
                 };
                 this.Controls.Add(lblModo);
@@ -428,31 +428,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
 
                 // 4. Terceros
                 LoggerHelper.Info("[FormSesionesAcademicas] Aplicando Terceros desde Caché...");
-                if (CatalogCacheService.Terceros.Any())
-                {
-                    var tercerosList = CatalogCacheService.Terceros;
-
-                    if (!string.IsNullOrEmpty(deptoBase))
-                    {
-                        var filtered = tercerosList.Where(t => t.Departamento != null && t.Departamento.ToUpper().Trim() == deptoBase).ToList();
-                        if (filtered.Any()) tercerosList = filtered;
-                    }
-
-                    var displayList = tercerosList
-                        .Where(t => !string.Equals(t.Nombre?.Trim(), "VACANTE", StringComparison.OrdinalIgnoreCase) && t.Cedula != "1111111111")
-                        .OrderBy(t => t.Nombre)
-                        .Select(t => new TerceroDisplayDto
-                        {
-                            Id = t.Id,
-                            Nombre = t.Nombre,
-                            Residencia = t.Residencia
-                        }).ToList();
-
-                    cmbTerceros.DisplayMember = "DisplayName";
-                    cmbTerceros.ValueMember = "Id";
-                    cmbTerceros.DataSource = displayList;
-                }
-                else LoggerHelper.Warning($"[FormSesionesAcademicas] Error cargando terceros: Caché vacío.");
+                PoblarComboTerceros(CatalogCacheService.Terceros, deptoBase);
                 progress?.AddProgress(20); // 80%
 
                 // 5. Terminales Aéreos
@@ -487,6 +463,43 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 LoggerHelper.Error("[FormSesionesAcademicas] Error en LoadInitialData", ex);
                 MessageBox.Show($"Error cargando datos: {ex.Message}", "Error Diagnostics", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
+        }
+
+        internal void PoblarComboTerceros(IEnumerable<Tercero> terceros, string deptoBase)
+        {
+            var tercerosList = terceros?.ToList() ?? new List<Tercero>();
+            if (!tercerosList.Any())
+            {
+                LoggerHelper.Warning("[FormSesionesAcademicas] Error cargando terceros: Caché vacío.");
+                return;
+            }
+
+            string deptoNormalizado = deptoBase?.Trim().ToUpperInvariant();
+            if (!string.IsNullOrEmpty(deptoNormalizado))
+            {
+                var filtered = tercerosList
+                    .Where(t => t.Departamento != null && string.Equals(t.Departamento.Trim(), deptoNormalizado, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (filtered.Any())
+                {
+                    tercerosList = filtered;
+                }
+            }
+
+            var displayList = tercerosList
+                .OrderBy(t => t.Nombre)
+                .Select(t => new TerceroDisplayDto
+                {
+                    Id = t.Id,
+                    Nombre = t.Nombre,
+                    Residencia = t.Residencia
+                })
+                .ToList();
+
+            cmbTerceros.DisplayMember = "DisplayName";
+            cmbTerceros.ValueMember = "Id";
+            cmbTerceros.DataSource = displayList;
         }
 
         private void DtpInicio_ValueChanged(object sender, EventArgs e)
@@ -1034,11 +1047,11 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             // F2.3: Asegurar festivos en memoria para validaciones interactivas
             CargarFestivosSiEsNecesario();
 
-            // Extraer sesiones marcadas preliminarmente para validaciones interactivas en UI Thread
-            List<Sesion> sesionesParaValidar;
+            // Usar las mismas sesiones marcadas para validar y persistir.
+            List<Sesion> sesiones;
             try
             {
-                sesionesParaValidar = PrepararSesionesDesdeGrid().ToList();
+                sesiones = PrepararSesionesDesdeGrid();
             }
             catch (Exception ex)
             {
@@ -1047,7 +1060,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 return;
             }
 
-            if (sesionesParaValidar.Count == 0)
+            if (sesiones.Count == 0)
             {
                 MessageBox.Show("No hay sesiones marcadas para guardar.", "Advertencia",
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -1055,12 +1068,10 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             }
 
             // Fase 690 (plan 666) / F2.3-bis: Validación de rango de fechas del período (Advertencia confirmable)
-            var fueraDeRango = sesionesParaValidar
+            var fueraDeRango = sesiones
                 .Where(s => s.FechaSesion.Date < dtpInicio.Value.Date || s.FechaSesion.Date > dtpFinal.Value.Date)
                 .OrderBy(s => s.FechaSesion)
                 .ToList();
-
-            bool ampliarRangoConfirmado = false;
 
             if (fueraDeRango.Any())
             {
@@ -1075,8 +1086,8 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 var rtaRango = MessageBox.Show(
                     $"Existen sesiones con fechas fuera de la ventana de la vinculación ({dtpInicio.Value:dd/MM/yyyy} a {dtpFinal.Value:dd/MM/yyyy}):\n" +
                     $"{fechasFuera}\n\n" +
-                    "Si continúa, el rango [Fecha Inicio] - [Fecha Final] se ampliará automáticamente " +
-                    "para cubrir estas fechas y se guardará tal como está configurado.\n\n" +
+                    "Si continúa, la Fecha Inicio se adelantará si hace falta y la Fecha Final quedará " +
+                    "en la fecha de la última sesión guardada.\n\n" +
                     "Si selecciona 'No', ajuste las fechas del grid o modifique [Fecha Inicio]/[Fecha Final] antes de guardar.\n\n" +
                     "¿Desea continuar y guardar de todas formas?",
                     "Fechas Fuera de la Ventana",
@@ -1088,13 +1099,11 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                     LoggerHelper.Info("[Guardado] Cancelado por el usuario: fechas fuera de la ventana de la vinculación.");
                     return;
                 }
-
-                ampliarRangoConfirmado = true;
             }
 
             // F2.3: Advertencia interactiva de festivos (solo para sesiones marcadas a guardar)
             int idPeriodoSel = Convert.ToInt32(cmbPeriodos.SelectedValue ?? 0);
-            var enFestivo = sesionesParaValidar
+            var enFestivo = sesiones
                 .Where(s => _rangosFestivos != null && _rangosFestivos.Any(f =>
                     string.Equals((f.TipoFestivo ?? "").Trim(), "FESTIVO", StringComparison.OrdinalIgnoreCase) &&
                     (f.IdPeriodo == idPeriodoSel || f.IdPeriodo <= 0) &&
@@ -1118,7 +1127,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             }
 
             // F2.5: Advertencia interactiva si existen sesiones con más de 8 horas diarias
-            var jornadasLargas = sesionesParaValidar.Where(s => s.Horas > 8).ToList();
+            var jornadasLargas = sesiones.Where(s => s.Horas > 8).ToList();
             if (jornadasLargas.Any())
             {
                 string filasInfo = string.Join(", ", jornadasLargas.Select(s => $"{s.FechaSesion:dd/MM/yyyy} ({s.Horas}h)"));
@@ -1135,7 +1144,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             }
 
             // F2.4: Preguntar al usuario si la suma de horas del grid difiere de txtTotalHoras
-            double sumaGrid = sesionesParaValidar.Sum(s => s.Horas);
+            double sumaGrid = sesiones.Sum(s => s.Horas);
             int objetivoHoras = int.TryParse(txtTotalHoras.Text, out int th) ? th : 0;
             if (objetivoHoras > 0 && Math.Abs(sumaGrid - objetivoHoras) > 0.0001)
             {
@@ -1157,33 +1166,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 }
             }
 
-            // Fase 691 (plan 666.b): Si el usuario aceptó fechas fuera de rango, ampliar la ventana maestra ANTES de persistir
-            if (ampliarRangoConfirmado && sesionesParaValidar.Any())
-            {
-                var minFecha = sesionesParaValidar.Min(s => s.FechaSesion).Date;
-                var maxFecha = sesionesParaValidar.Max(s => s.FechaSesion).Date;
-
-                dtpInicio.ValueChanged -= DtpInicio_ValueChanged;
-                dtpFinal.ValueChanged -= DtpFinal_ValueChanged;
-                try
-                {
-                    if (dtpInicio.Value.Date > minFecha) dtpInicio.Value = minFecha;
-                    if (dtpFinal.Value.Date < maxFecha) dtpFinal.Value = maxFecha;
-                }
-                finally
-                {
-                    dtpInicio.ValueChanged += DtpInicio_ValueChanged;
-                    dtpFinal.ValueChanged += DtpFinal_ValueChanged;
-                }
-
-                SincronizarFechasEnEstadoGenerado();   // Fase 704: mantener el snapshot coherente aunque el guardado falle o se cancele
-
-                LoggerHelper.Info($"[Guardado] Rango maestro ampliado por confirmación: {dtpInicio.Value:dd/MM/yyyy} → {dtpFinal.Value:dd/MM/yyyy}");
-            }
-
-            // Fase 705: consolidar el snapshot con los valores que efectivamente se van a persistir
-            // (F2.4 pudo actualizar TotalHoras y F691 pudo ampliar FI/FF). Evita falsos
-            // "Falta Generar Sesiones" si la persistencia falla o se cancela.
+            // Mantener sincronizado el total de horas aceptado aunque falle el guardado.
             _ultimoEstadoGenerado = ObtenerEstadoParametrosCriticos();
 
             _guardadoCts = new CancellationTokenSource();
@@ -1200,7 +1183,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                     {
                         try
                         {
-                            await GuardarAsync(dlg, _guardadoCts.Token);
+                            await GuardarAsync(sesiones, dlg, _guardadoCts.Token);
 
                             this.Invoke((Action)(() =>
                             {
@@ -1251,10 +1234,8 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             }
         }
 
-        private async Task GuardarAsync(ProgressDialog dlg, CancellationToken ct)
+        private async Task GuardarAsync(List<Sesion> sesiones, ProgressDialog dlg, CancellationToken ct)
         {
-            var sesiones = PrepararSesionesDesdeGrid().ToList();
-
             // FASE 241 / F1.14, F2.2, F2.5: Validaciones de dominio previas a la persistencia
             if (sesiones.Any())
             {
@@ -1288,7 +1269,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 }
             }
 
-            var vinculoActual = PrepararVinculacionDesdeForm();
+            var vinculoActual = PrepararVinculacionDesdeForm(sesiones);
 
             string tempDbPath = string.Empty;
 
@@ -1418,28 +1399,21 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 // Nota: La persistencia al Vault ahora la gestiona el SyncScheduler de forma asíncrona.
             });
 
-            // FASE 240 / F1.13: Sincronización post-commit de selectores dtpInicio y dtpFinal
-            // Se ejecuta únicamente tras la confirmación exitosa de la transacción en base de datos.
-            if (sesiones.Any())
+            // Reflejar las fechas persistidas después de confirmar la transacción.
+            dtpInicio.ValueChanged -= DtpInicio_ValueChanged;
+            dtpFinal.ValueChanged -= DtpFinal_ValueChanged;
+            try
             {
-                var minFecha = sesiones.Min(s => s.FechaSesion).Date;
-                var maxFecha = sesiones.Max(s => s.FechaSesion).Date;
-
-                dtpInicio.ValueChanged -= DtpInicio_ValueChanged;
-                dtpFinal.ValueChanged -= DtpFinal_ValueChanged;
-                try
-                {
-                    if (dtpInicio.Value.Date > minFecha) dtpInicio.Value = minFecha;
-                    if (dtpFinal.Value.Date < maxFecha) dtpFinal.Value = maxFecha;
-                }
-                finally
-                {
-                    dtpInicio.ValueChanged += DtpInicio_ValueChanged;
-                    dtpFinal.ValueChanged += DtpFinal_ValueChanged;
-                }
-
-                LoggerHelper.Info($"[Guardado] Rango maestro de fechas sincronizado post-commit: {dtpInicio.Value:yyyy-MM-dd} → {dtpFinal.Value:yyyy-MM-dd}");
+                dtpInicio.Value = vinculoActual.FechaInicio.Value;
+                dtpFinal.Value = vinculoActual.FechaFin.Value;
             }
+            finally
+            {
+                dtpInicio.ValueChanged += DtpInicio_ValueChanged;
+                dtpFinal.ValueChanged += DtpFinal_ValueChanged;
+            }
+
+            LoggerHelper.Info($"[Guardado] Rango maestro de fechas sincronizado post-commit: {dtpInicio.Value:yyyy-MM-dd} → {dtpFinal.Value:yyyy-MM-dd}");
         }
 
         private Dictionary<DayOfWeek, double> ParsearSelectedDays(Dictionary<string, DaySessionInfo> input)
@@ -1562,9 +1536,11 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             return estadoActual != _ultimoEstadoGenerado;
         }
 
-        private Vinculacion PrepararVinculacionDesdeForm()
+        private Vinculacion PrepararVinculacionDesdeForm(IReadOnlyList<Sesion> sesiones)
         {
             int idTercero = Convert.ToInt32(cmbTerceros.SelectedValue ?? 0);
+            var primeraFecha = sesiones.Min(s => s.FechaSesion).Date;
+            var fechaInicio = dtpInicio.Value.Date;
 
             // FASE 27: Por defecto idTerminal = 1 (NO APLICA) y gasto = 0 cuando no es aéreo
             double gastoTerminal = 0;
@@ -1616,8 +1592,8 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 Modalidad = ModalidadTutoriaCatalog.NormalizarTutoria(cmbTipoTutoria.SelectedItem?.ToString()),
                 TotalHoras = int.TryParse(txtTotalHoras.Text, out int th) ? th : 0,
                 DiaHorasSemanales = string.Join(", ", txtDiasHoras.SelectedDays.Select(k => $"{k.Key}|{k.Value.Horas}|{k.Value.Horario}")),
-                FechaInicio = dtpInicio.Value.Date,
-                FechaFin = dtpFinal.Value.Date,
+                FechaInicio = primeraFecha < fechaInicio ? primeraFecha : fechaInicio,
+                FechaFin = sesiones.Max(s => s.FechaSesion).Date,
                 IsPernoctaUltimoDia = chkPernoctaUltimoDia.Checked ? 1 : 0,
                 IsTerminalAereo = isTerminalAereo,
                 IdTerminales = idTerminal,

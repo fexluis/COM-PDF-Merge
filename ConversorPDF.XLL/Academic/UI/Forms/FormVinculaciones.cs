@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -115,7 +116,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 SetupSyncIndicatorUI();
 
                 // Fase 1492: catálogos → corridas → una sola consulta inicial (con todos los filtros ya resueltos)
-                await CargarCatalogosAsync();
+                await CargarCatalogosAsync(cargarFechasConfiguradas: true);
                 await CargarCorridasAsync();
                 await EjecutarConsultaSeguraAsync();
             };
@@ -423,7 +424,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             }
         }
 
-        private async Task CargarCatalogosAsync()
+        private async Task CargarCatalogosAsync(bool cargarFechasConfiguradas = false)
         {
             if (_cts.Token.IsCancellationRequested) return;
 
@@ -501,7 +502,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 // Fase 7: El filtrado inicial se posterga al bloque de auto-selección para que
                 // se ejecute una sola vez con los valores de configuración ya cargados.
                 // Auto-selección inicial:
-                // Se lee la configuración persistida (id=1) para preseleccionar la Subunidad y el Periodo.
+                // Se lee la configuración persistida (id=1) para preseleccionar territorial, período y fechas de apertura.
                 // Fase 8: Se usa _currentConnection directamente para evitar instanciar ConfigRepository
                 // con un EncryptedSQLiteContext externo no gestionado desde un contexto async.
                 // Fase 7: Guard _isUpdatingFilters activo durante la selección para evitar disparos
@@ -509,7 +510,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 try
                 {
                     // Fase 1491: en MODO AG la corrida es la fuente de verdad; los filtros ocultos de
-                    // config (período/territorial) no deben aplicarse o esconden sesiones de otras vigencias.
+                    // config no deben aplicarse o esconden sesiones de otras vigencias.
                     bool aplicarPeriodo = AgFiltrosPolicy.AplicarPeriodoConfig(_modo);
                     bool aplicarSubunidad = AgFiltrosPolicy.AplicarSubunidadConfig(_modo);
 
@@ -518,43 +519,25 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                     {
                         if (aplicarPeriodo || aplicarSubunidad)
                         {
-                            object targetIdObj = aplicarPeriodo
-                                ? _currentConnection.ExecuteScalar("SELECT id_periodo FROM config WHERE id = 1")
-                                : null;
-
-                            string subunidadConfig = aplicarSubunidad
-                                ? _currentConnection.QueryFirstOrDefault<string>("SELECT subunidad FROM config WHERE id = 1")
-                                : null;
-
-                            if (targetIdObj != null && targetIdObj != DBNull.Value)
+                            var config = _currentConnection.QuerySingleOrDefault<Config>(@"
+                                SELECT id_periodo AS IdPeriodo, subunidad AS Subunidad,
+                                       fecha_inicio AS FechaInicio, fecha_fin AS FechaFin
+                                FROM config WHERE id = 1");
+                            if (config != null)
                             {
-                                int targetId = Convert.ToInt32(targetIdObj);
-                                if (targetId > 0)
-                                {
-                                    foreach (var item in cmbPeriodo.Items)
-                                    {
-                                        if (item is LookupItem pItem && pItem.Id == targetId)
-                                        {
-                                            cmbPeriodo.SelectedItem = pItem;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
+                                if (aplicarPeriodo && config.IdPeriodo > 0)
+                                    SeleccionarEnCombo(cmbPeriodo, p => p.Id == config.IdPeriodo);
 
-                            if (!string.IsNullOrEmpty(subunidadConfig))
-                            {
-                                foreach (var item in cmbTerritoriales.Items)
+                                if (aplicarSubunidad && !string.IsNullOrEmpty(config.Subunidad))
                                 {
-                                    if (item is LookupItem tItem && string.Equals(
-                                            (tItem.Subunidad ?? string.Empty).Trim(),
-                                            subunidadConfig.Trim(),
-                                            StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        cmbTerritoriales.SelectedItem = tItem;
-                                        break;
-                                    }
+                                    SeleccionarEnCombo(cmbTerritoriales, t => string.Equals(
+                                        (t.Subunidad ?? string.Empty).Trim(),
+                                        config.Subunidad.Trim(),
+                                        StringComparison.OrdinalIgnoreCase));
                                 }
+
+                                if (cargarFechasConfiguradas && aplicarPeriodo)
+                                    AplicarFechasConfiguradas(config.FechaInicio, config.FechaFin);
                             }
                         }
                     }
@@ -747,6 +730,24 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             }
 
             base.OnFormClosing(e);
+        }
+
+        private void AplicarFechasConfiguradas(string inicio, string fin)
+        {
+            var cultura = CultureInfo.GetCultureInfo("es-CO");
+            if (!DateTime.TryParse(inicio, cultura, DateTimeStyles.None, out var fechaInicio) ||
+                !DateTime.TryParse(fin, cultura, DateTimeStyles.None, out var fechaFin))
+                return;
+
+            fechaInicio = fechaInicio.Date;
+            fechaFin = fechaFin.Date;
+            if (fechaInicio > fechaFin ||
+                fechaInicio < dtpFechaInicio.MinDate || fechaInicio > dtpFechaInicio.MaxDate ||
+                fechaFin < dtpFechaFinal.MinDate || fechaFin > dtpFechaFinal.MaxDate)
+                return;
+
+            dtpFechaInicio.Value = fechaInicio;
+            dtpFechaFinal.Value = fechaFin;
         }
 
         private async void btnLimpiar_Click(object sender, EventArgs e)

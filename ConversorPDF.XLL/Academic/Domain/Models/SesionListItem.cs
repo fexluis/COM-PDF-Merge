@@ -16,6 +16,8 @@ namespace ConversorPDF.XLL.Academic.Domain.Models
         public string MotivoVacante { get; set; }
         public int CandidatosPool { get; set; }
         public int IdPeriodo { get; set; }
+        /// <summary>Identificador de la sede (mapeado desde vw_SesionesDetalle.IdSede / vw_AgSesionesDetalle.IdSede; Fase 2682).</summary>
+        public int IdSede { get; set; }
         public int IdPrograma { get; set; }
         public string Subunidad { get; set; }
         public string ProgramaTipo { get; set; }

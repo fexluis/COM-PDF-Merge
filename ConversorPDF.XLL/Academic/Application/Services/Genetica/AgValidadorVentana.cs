@@ -260,11 +260,7 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                         .Where(x => !string.Equals(x.OrigenPatron, "AUTOMATICO", StringComparison.OrdinalIgnoreCase))
                         .ToList();
 
-                    if (explicitas.Count == 0)
-                    {
-                        continue;
-                    }
-
+                    // Fase 2628: No omitir grupos con solo relaciones AUTOMATICO; evaluar también automáticas inválidas
                     var evaluadas = explicitas
                         .Select(cfg =>
                         {
@@ -302,6 +298,12 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                                 $"[D14_PATRON_UN_DIA] Aula {x.Cfg.IdAula}, asig {x.Cfg.IdAsignatura}: " +
                                 $"entrada='{x.Cfg.DiasPatron}', efectivos=[{string.Join(",", x.DiasEfectivos)}], " +
                                 $"ventana=[{string.Join(",", x.Ventana)}]. Se requieren al menos 2 días distintos dentro de la ventana y no hay aula alternativa válida.");
+                        }
+                        foreach (var a in automaticas.Where(x => !x.Valida))
+                        {
+                            informe.AgregarBloqueo(
+                                $"[D14_PATRON_UN_DIA] Aula {a.Cfg.IdAula}, asig {a.Cfg.IdAsignatura}: " +
+                                "patrón automático sin 2 días efectivos y sin alternativa válida.");
                         }
                         continue;
                     }
@@ -551,18 +553,18 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                         }
                     }
 
-                    // Fase 1122 / Fase 1129: Validar sub-ventana de oleada por asignatura dentro del aula (filtrando por alcance real del motor)
+                    // Fase 1122 / Fase 1129 / Fase 2621: Validar sub-ventana de oleada con la misma normalización pre-plan
+                    // usada por AgFabricaIndividuos para garantizar paridad entre preflight (D14_PATRONES_SOLAPADOS) y ejecución del AG.
                     var itemsPlan = AgEvaluadorDemandaVentana.Demandas(contexto, au);
 
-                    var patronesAula = itemsPlan
+                    var patronesCrudosAula = itemsPlan
                         .Select(x => (x.IdAsignatura,
                                       Patron: contexto.AulaAsignaturaPorAulaAsig != null &&
                                               contexto.AulaAsignaturaPorAulaAsig.TryGetValue((au.Id, x.IdAsignatura), out var aaP)
                                               && !string.Equals(aaP.OrigenPatron, "AUTOMATICO", StringComparison.OrdinalIgnoreCase)
-                                                  ? aaP.DiasPatron : null))
-                        .Where(t => !string.IsNullOrWhiteSpace(t.Patron))
-                        .GroupBy(t => t.IdAsignatura)
-                        .ToDictionary(g => g.Key, g => g.First().Patron);
+                                                  ? aaP.DiasPatron : null));
+
+                    var patronesAula = AgFabricaIndividuos.PrepararPatronesPlan(au, patronesCrudosAula, contexto);
 
                     var planRes = new AgPlanificadorOleadas().Construir(itemsPlan, au.DiasVentana, ini, fin, unidadAu,
                         contexto.EsFestivo, contexto.Bloques, au.Jornada, patronesAula);   // Fase 1252
@@ -601,6 +603,23 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                                   $"con día de patrón fuera de la banda asignada.{detalle}"
                                 : $"{etiquetaBloqueo} {EtiquetaSede(contexto, au)} Aula '{au.AulaRef}': asignaturas [{string.Join(",", planRes.Value.Infactibles)}] " +
                                   $"no caben en su sub-ventana de oleada.{detalle} Amplíe la ventana, reduzca horas o aumente carriles.");   // Fase 1269 / Fase 1601
+                    }
+
+                    // Fase 2617 / Fase 2629 / Fase 2652 / Fase 2661: Validar colisiones reales por fecha, franja e intervalo horario
+                    // sobre sesiones planificadas vigentes (excluyendo relaciones ya marcadas para desactivación por alternativa viable)
+                    // y sesiones conservadas del aula antes del AG.
+                    if (planRes.IsSuccess && planRes.Value?.Planes != null && planRes.Value.Planes.Count > 0)
+                    {
+                        var planesVigentes = informe.RelacionesPatronUnDiaInvalidas.Count > 0
+                            ? planRes.Value.Planes
+                                .Where(p => !informe.RelacionesPatronUnDiaInvalidas.Contains((au.Id, p.IdAsignatura)))
+                                .ToList()
+                            : planRes.Value.Planes;
+
+                        if (planesVigentes.Count > 0)
+                        {
+                            ValidarColisionesPlan(au, planesVigentes, informe, contexto.Bloques, contexto.SesionesConservadas);
+                        }
                     }
 
                     if (capacidadTotalRanuras > 0)
@@ -887,6 +906,186 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
             }
             LoggerHelper.Warning($"[AG-TOPE] fallback usado: {deficitTotal}");
             return deficitTotal;
+        }
+
+        /// <summary>
+        /// Valida en preflight que las sesiones fechadas de un aula/cohorte posean un bloque horario verificable
+        /// en <paramref name="bloques"/> y no colisionen en la misma fecha real entre sí ni contra sesiones conservadas
+        /// del aula (<see cref="AgSesionCobertura"/>) mediante intersección de intervalos horarios reales
+        /// (<see cref="AgCalendarioConflictos.SeCruzan"/>) (Fase 2617 / Fase 2629 / Fase 2652 / Fase 2658 / Fase 2661).
+        /// Falla cerrado con bloqueo [D14_PATRONES_SOLAPADOS] (deduplicado por fecha y franja) siempre que una sesión
+        /// planificada no pueda resolver su bloque horario en catálogo, evitando falsos positivos entre semanas distintas
+        /// o entre dos conservadas.
+        /// </summary>
+        /// <param name="aula">Aula evaluada.</param>
+        /// <param name="planes">Planes de oleada con sesiones fechadas del aula.</param>
+        /// <param name="informe">Informe de factibilidad donde se registran bloqueos críticos.</param>
+        /// <param name="bloques">Catálogo de bloques horarios requerido para resolver el intervalo real de cada sesión planificada.</param>
+        /// <param name="conservadas">Sesiones conservadas opcionales del contexto para detectar choques en la misma aula.</param>
+        internal static void ValidarColisionesPlan(
+            AgAula aula,
+            IEnumerable<AgPlanOleada> planes,
+            InformeFactibilidad informe,
+            IReadOnlyCollection<AgBloqueHorario> bloques = null,
+            IReadOnlyCollection<AgSesionCobertura> conservadas = null)
+        {
+            if (aula == null || planes == null || informe == null)
+            {
+                return;
+            }
+
+            string semAu = AgFormatoAsignatura.SemestreRomano(aula.Semestre);
+            if (string.IsNullOrWhiteSpace(semAu) || semAu == "SIN ASIGNAR")
+            {
+                semAu = (aula.Semestre ?? string.Empty).Trim();
+            }
+            string cohorte = $"{aula.IdSede}|{aula.IdPrograma}|{semAu}|{(aula.Grupo ?? string.Empty).Trim()}";
+
+            var bloquesValidos = bloques != null
+                ? bloques.Where(b => b != null && b.Activo == 1 && b.EsHorarioValido).ToList()
+                : new List<AgBloqueHorario>();
+
+            AgBloqueHorario ResolverBloque(AgRanura ranura, string franjaNorm)
+            {
+                if (bloquesValidos.Count == 0 || ranura == null)
+                {
+                    return null;
+                }
+
+                return bloquesValidos.FirstOrDefault(b =>
+                           b.DiaSemanaNumero == ranura.Dia
+                           && string.Equals((b.Franja ?? string.Empty).Trim(), franjaNorm, StringComparison.OrdinalIgnoreCase)
+                           && Math.Abs(b.DuracionHoras - ranura.Horas) < 0.001)
+                       ?? bloquesValidos.FirstOrDefault(b =>
+                           b.DiaSemanaNumero == ranura.Dia
+                           && string.Equals((b.Franja ?? string.Empty).Trim(), franjaNorm, StringComparison.OrdinalIgnoreCase));
+            }
+
+            var conservadasAula = conservadas != null
+                ? conservadas.Where(s => s != null && s.Clave != null && s.Clave.IdAula == aula.Id && s.Inicio < s.Fin).ToList()
+                : new List<AgSesionCobertura>();
+            bool hayConservadasEnAula = conservadasAula.Count > 0;
+            var sinBloqueReportados = new HashSet<(DateTime Fecha, string Franja)>();
+
+            var sesionesPorFecha = new Dictionary<DateTime, List<(string Franja, AgCalendarioConflictos.Ocupacion Ocupacion, bool EsConservada)>>();
+            foreach (var plan in planes)
+            {
+                if (plan?.Sesiones == null)
+                {
+                    continue;
+                }
+
+                foreach (var sesion in plan.Sesiones)
+                {
+                    if (sesion == null || sesion.Ranura == null)
+                    {
+                        continue;
+                    }
+
+                    DateTime fecha = sesion.Fecha.Date;
+                    string franja = (sesion.Ranura.Franja ?? string.Empty).Trim().ToUpperInvariant();
+                    var bloque = ResolverBloque(sesion.Ranura, franja);
+
+                    // Fase 2658 / Fase 2661: Fallo cerrado universal si no puede resolverse el bloque horario de la sesión
+                    // planificada (con o sin conservadas) -> el plan no es verificable y debe bloquear como [D14_PATRONES_SOLAPADOS].
+                    if (bloque == null)
+                    {
+                        if (sinBloqueReportados.Add((fecha, franja)))
+                        {
+                            informe.AgregarBloqueo(
+                                $"[D14_PATRONES_SOLAPADOS] Aula {aula.Id}, cohorte {cohorte}, fecha {fecha:yyyy-MM-dd}, " +
+                                $"franja '{franja}': sesión planificada sin bloque horario verificable.");
+                        }
+                        continue;
+                    }
+
+                    var ocup = new AgCalendarioConflictos.Ocupacion
+                    {
+                        Fecha = fecha,
+                        Inicio = bloque.TimeSpanInicio,
+                        Fin = bloque.TimeSpanFin,
+                        Franja = franja
+                    };
+
+                    if (!sesionesPorFecha.TryGetValue(fecha, out var listaFecha))
+                    {
+                        listaFecha = new List<(string Franja, AgCalendarioConflictos.Ocupacion Ocupacion, bool EsConservada)>();
+                        sesionesPorFecha[fecha] = listaFecha;
+                    }
+                    listaFecha.Add((franja, ocup, false));
+                }
+            }
+
+            // Fase 2652: Sembrar sesiones conservadas del aula con intervalo real (sin autocruces entre conservadas)
+            if (hayConservadasEnAula)
+            {
+                foreach (var fija in conservadasAula)
+                {
+                    DateTime fechaFija = fija.Fecha.Date;
+                    if (!sesionesPorFecha.TryGetValue(fechaFija, out var listaFija))
+                    {
+                        listaFija = new List<(string Franja, AgCalendarioConflictos.Ocupacion Ocupacion, bool EsConservada)>();
+                        sesionesPorFecha[fechaFija] = listaFija;
+                    }
+
+                    listaFija.Add((
+                        "CONSERVADA",
+                        new AgCalendarioConflictos.Ocupacion
+                        {
+                            Fecha = fechaFija,
+                            Inicio = fija.Inicio,
+                            Fin = fija.Fin,
+                            Franja = "CONSERVADA"
+                        },
+                        true));
+                }
+            }
+
+            var reportados = new HashSet<(DateTime Fecha, string ClavePar)>();
+            foreach (var kv in sesionesPorFecha)
+            {
+                var lista = kv.Value;
+                for (int i = 0; i < lista.Count; i++)
+                {
+                    for (int j = i + 1; j < lista.Count; j++)
+                    {
+                        var a = lista[i];
+                        var b = lista[j];
+                        if (a.EsConservada && b.EsConservada)
+                        {
+                            continue;
+                        }
+
+                        bool ambosConIntervalo = a.Ocupacion != null && b.Ocupacion != null;
+                        bool cruceIntervalo = ambosConIntervalo && AgCalendarioConflictos.SeCruzan(a.Ocupacion, b.Ocupacion);
+                        bool mismaFranja = !a.EsConservada
+                            && !b.EsConservada
+                            && !ambosConIntervalo
+                            && !string.IsNullOrEmpty(a.Franja)
+                            && string.Equals(a.Franja, b.Franja, StringComparison.OrdinalIgnoreCase);
+
+                        if (!mismaFranja && !cruceIntervalo)
+                        {
+                            continue;
+                        }
+
+                        string clavePar = string.CompareOrdinal(a.Franja, b.Franja) <= 0
+                            ? $"{a.Franja}|{b.Franja}"
+                            : $"{b.Franja}|{a.Franja}";
+                        if (!reportados.Add((kv.Key, clavePar)))
+                        {
+                            continue;
+                        }
+
+                        string franjaMsg = (mismaFranja || (!a.EsConservada && !b.EsConservada && string.Equals(a.Franja, b.Franja, StringComparison.OrdinalIgnoreCase)))
+                            ? a.Franja
+                            : $"{a.Franja}({a.Ocupacion.Inicio.ToString(@"hh\:mm")}-{a.Ocupacion.Fin.ToString(@"hh\:mm")})/{b.Franja}({b.Ocupacion.Inicio.ToString(@"hh\:mm")}-{b.Ocupacion.Fin.ToString(@"hh\:mm")})";
+                        informe.AgregarBloqueo(
+                            $"[D14_PATRONES_SOLAPADOS] Aula {aula.Id}, cohorte {cohorte}, " +
+                            $"fecha {kv.Key:yyyy-MM-dd}, franja {franjaMsg}: dos asignaturas en el mismo bloque.");
+                    }
+                }
+            }
         }
     }
 }

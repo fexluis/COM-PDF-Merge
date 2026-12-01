@@ -1435,6 +1435,322 @@ namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
             res.IsSuccess.Should().BeTrue();
             res.Value.BloqueosCriticos.Should().Contain(b => b.Contains("D14_PATRON_UN_DIA"));
         }
+
+        [Fact]
+        public void ValidarColisionesPlan_WhenDosAsignaturasCompartenFechaYFranja_ShouldBloquearD14PatronesSolapados()
+        {
+            // Arrange (Fase 2617 / Fase 2620 / Fase 2661): dos asignaturas en la misma aula/cohorte coinciden el 2027-02-11 franja NOCHE
+            var aula = new AgAula { Id = 10, IdSede = 1, IdPrograma = 1, Semestre = "I", Grupo = "A" };
+            var ranuraJueves = new AgRanura(4, AgFranjaJornada.NOCHE, 4.0);
+            var fechaChoque = new DateTime(2027, 2, 11);
+            var bloques = new List<AgBloqueHorario>
+            {
+                new AgBloqueHorario { Id = 4, DiaSemanaNumero = 4, Franja = "NOCHE", HoraInicio = "18:00", HoraFin = "22:00", DuracionHoras = 4.0, Activo = 1 }
+            };
+
+            var plan32 = new AgPlanOleada(
+                32, 0, 0, new List<int> { 4, 5 }, fechaChoque, fechaChoque, 1, 1, 2,
+                new List<AgRanura> { ranuraJueves },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(32, fechaChoque, ranuraJueves) });
+
+            var plan33 = new AgPlanOleada(
+                33, 0, 1, new List<int> { 4, 5 }, fechaChoque, fechaChoque, 1, 1, 2,
+                new List<AgRanura> { ranuraJueves },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(33, fechaChoque, ranuraJueves) });
+
+            var informe = new InformeFactibilidad();
+
+            // Act
+            AgValidadorVentana.ValidarColisionesPlan(aula, new List<AgPlanOleada> { plan32, plan33 }, informe, bloques);
+
+            // Assert
+            informe.EsFactible.Should().BeFalse();
+            informe.BloqueosCriticos.Should().Contain(b => b.Contains("D14_PATRONES_SOLAPADOS") && b.Contains("2027-02-11") && b.Contains("dos asignaturas en el mismo bloque"));
+        }
+
+        [Fact]
+        public void ValidarColisionesPlan_WhenMismoDiaSemanaEnSemanasDistintas_ShouldNoBloquear()
+        {
+            // Arrange (Fase 2617 / Fase 2620 / Fase 2662 #2): mismo jueves/NOCHE con bloque resoluble sin conservadas en semanas distintas no colisiona
+            var aula = new AgAula { Id = 10, IdSede = 1, IdPrograma = 1, Semestre = "I", Grupo = "A" };
+            var ranuraJueves = new AgRanura(4, AgFranjaJornada.NOCHE, 4.0);
+            var fechaSem1 = new DateTime(2027, 2, 11);
+            var fechaSem2 = new DateTime(2027, 2, 18);
+            var bloques = new List<AgBloqueHorario>
+            {
+                new AgBloqueHorario { Id = 4, DiaSemanaNumero = 4, Franja = "NOCHE", HoraInicio = "18:00", HoraFin = "22:00", DuracionHoras = 4.0, Activo = 1 }
+            };
+
+            var plan32 = new AgPlanOleada(
+                32, 0, 0, new List<int> { 4, 5 }, fechaSem1, fechaSem1, 1, 1, 2,
+                new List<AgRanura> { ranuraJueves },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(32, fechaSem1, ranuraJueves) });
+
+            var plan33 = new AgPlanOleada(
+                33, 0, 1, new List<int> { 4, 5 }, fechaSem2, fechaSem2, 1, 1, 2,
+                new List<AgRanura> { ranuraJueves },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(33, fechaSem2, ranuraJueves) });
+
+            var informe = new InformeFactibilidad();
+
+            // Act
+            AgValidadorVentana.ValidarColisionesPlan(aula, new List<AgPlanOleada> { plan32, plan33 }, informe, bloques);
+
+            // Assert
+            informe.EsFactible.Should().BeTrue();
+            informe.BloqueosCriticos.Should().NotContain(b => b.Contains("D14_PATRONES_SOLAPADOS"));
+        }
+
+        [Fact]
+        public void PrepararPatronesPlan_WhenPreflightYFabricaRecibenMismosPatronesJueSab_ShouldProducirMismoConjuntoNormalizado()
+        {
+            // Arrange (Fase 2621 / Fase 2624 #4): fuente única PrepararPatronesPlan garantiza paridad entre preflight y fábrica
+            var aula = new AgAula { Id = 10, IdSede = 1, IdPrograma = 1, Semestre = "I", Grupo = "A", DiasVentana = "4,5,6", Jornada = "NOCHE", HorasDia = 4 };
+            var contexto = new AgContexto();
+            contexto.Aulas.Add(aula);
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura { IdAula = 10, IdAsignatura = 32, DiasPatron = "4", OrigenPatron = "LEGADO" });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura { IdAula = 10, IdAsignatura = 33, DiasPatron = "5", OrigenPatron = "MANUAL" });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura { IdAula = 10, IdAsignatura = 34, DiasPatron = "6", OrigenPatron = "MANUAL" });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura { IdAula = 10, IdAsignatura = 35, DiasPatron = "1", OrigenPatron = "MANUAL" }); // fuera de ventana -> preservar para R8
+            contexto.ConstruirIndices();
+
+            var entrada = new List<(int IdAsignatura, string Patron)>
+            {
+                (32, "4"),
+                (33, "5"),
+                (34, "6"),
+                (35, "1")
+            };
+
+            // Act
+            var resultadoPreflight = AgFabricaIndividuos.PrepararPatronesPlan(aula, entrada, contexto);
+            var resultadoFabrica = AgFabricaIndividuos.PrepararPatronesPlan(aula, entrada, contexto);
+
+            // Assert
+            resultadoPreflight.Should().BeEquivalentTo(resultadoFabrica);
+            resultadoPreflight[32].Should().Be("4,5");
+            resultadoPreflight[33].Should().Be("4,5");
+            resultadoPreflight[34].Should().Be("5,6");
+            resultadoPreflight[35].Should().Be("1");
+        }
+
+        [Fact]
+        public void ValidarFactibilidad_WhenSoloAutomaticoInvalidoSinExplicitas_ShouldBloquearD14PatronUnDia()
+        {
+            // Arrange (Fase 2628 / Fase 2630 #3): grupo con únicamente una relación AUTOMATICO en aula de 1 día ("5"), sin explícitas
+            var contexto = CrearContextoBase();
+            var aulaUnDia = new AgAula { Id = 91, AulaRef = "Aula-Auto1", DiasVentana = "5", Jornada = "NOCHE", HorasDia = 4 };
+            contexto.Aulas.Add(aulaUnDia);
+            contexto.Bloques.Add(new AgBloqueHorario { Id = 5, DiaSemanaNumero = 5, Franja = "NOCHE", DuracionHoras = 4, Activo = 1 });
+            contexto.Asignaturas.Add(new Asignatura { Id = 901, Nombre = "Materia Solo Auto", Horas = 16 });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 91,
+                IdAsignatura = 901,
+                DiasPatron = null,
+                OrigenPatron = "AUTOMATICO"
+            });
+            contexto.ConstruirIndices();
+
+            // Act
+            var res = _sut.ValidarFactibilidad(contexto);
+
+            // Assert
+            res.IsSuccess.Should().BeTrue();
+            res.Value.EsFactible.Should().BeFalse();
+            res.Value.BloqueosCriticos.Should().Contain(b => b.Contains("D14_PATRON_UN_DIA") && b.Contains("901"));
+        }
+
+        [Fact]
+        public void ValidarColisionesPlan_WhenFranjasDistintasConIntervalosSolapados_ShouldBloquearD14PatronesSolapados()
+        {
+            // Arrange (Fase 2629 / Fase 2630 #4): etiquetas de franja distintas ("MANANA" 08:00-12:00 vs "CONTINUA" 10:00-14:00) el mismo 2027-02-11
+            var aula = new AgAula { Id = 10, IdSede = 1, IdPrograma = 1, Semestre = "I", Grupo = "A" };
+            var fecha = new DateTime(2027, 2, 11);
+            var ranuraManana = new AgRanura(4, "MANANA", 4.0);
+            var ranuraContinua = new AgRanura(4, "CONTINUA", 4.0);
+            var ranuraTarde = new AgRanura(4, "TARDE", 4.0);
+
+            var bloques = new List<AgBloqueHorario>
+            {
+                new AgBloqueHorario { Id = 1, DiaSemanaNumero = 4, Franja = "MANANA", HoraInicio = "08:00", HoraFin = "12:00", DuracionHoras = 4.0, Activo = 1 },
+                new AgBloqueHorario { Id = 2, DiaSemanaNumero = 4, Franja = "CONTINUA", HoraInicio = "10:00", HoraFin = "14:00", DuracionHoras = 4.0, Activo = 1 },
+                new AgBloqueHorario { Id = 3, DiaSemanaNumero = 4, Franja = "TARDE", HoraInicio = "13:00", HoraFin = "17:00", DuracionHoras = 4.0, Activo = 1 }
+            };
+
+            var planA = new AgPlanOleada(
+                32, 0, 0, new List<int> { 4, 5 }, fecha, fecha, 1, 1, 2,
+                new List<AgRanura> { ranuraManana },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(32, fecha, ranuraManana) });
+
+            var planSolapado = new AgPlanOleada(
+                33, 0, 1, new List<int> { 4, 5 }, fecha, fecha, 1, 1, 2,
+                new List<AgRanura> { ranuraContinua },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(33, fecha, ranuraContinua) });
+
+            var planDisjunto = new AgPlanOleada(
+                34, 0, 1, new List<int> { 4, 5 }, fecha, fecha, 1, 1, 2,
+                new List<AgRanura> { ranuraTarde },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(34, fecha, ranuraTarde) });
+
+            var informeSolape = new InformeFactibilidad();
+            var informeDisjunto = new InformeFactibilidad();
+
+            // Act
+            AgValidadorVentana.ValidarColisionesPlan(aula, new List<AgPlanOleada> { planA, planSolapado }, informeSolape, bloques);
+            AgValidadorVentana.ValidarColisionesPlan(aula, new List<AgPlanOleada> { planA, planDisjunto }, informeDisjunto, bloques);
+
+            // Assert
+            informeSolape.EsFactible.Should().BeFalse();
+            informeSolape.BloqueosCriticos.Should().Contain(b => b.Contains("D14_PATRONES_SOLAPADOS") && b.Contains("2027-02-11"));
+            informeDisjunto.EsFactible.Should().BeTrue();
+            informeDisjunto.BloqueosCriticos.Should().NotContain(b => b.Contains("D14_PATRONES_SOLAPADOS"));
+        }
+
+        [Fact]
+        public void ValidarColisionesPlan_WhenSesionConservadaSolapaEnMismaAula_ShouldBloquearYEnOtraAulaOIntervaloDisjunto_ShouldNoBloquear()
+        {
+            // Arrange (Fase 2652 / Fase 2655 #1 y #3): sesión conservada en misma aula/fecha/intervalo -> D14_PATRONES_SOLAPADOS;
+            // sesión conservada en otra aula o intervalo disjunto (incluso con múltiples conservadas el mismo día) -> sin bloqueo.
+            var aula = new AgAula { Id = 10, IdSede = 1, IdPrograma = 1, Semestre = "I", Grupo = "A" };
+            var fecha = new DateTime(2027, 2, 11);
+            var ranuraNoche = new AgRanura(4, AgFranjaJornada.NOCHE, 4.0);
+            var bloques = new List<AgBloqueHorario>
+            {
+                new AgBloqueHorario { Id = 4, DiaSemanaNumero = 4, Franja = "NOCHE", HoraInicio = "18:00", HoraFin = "22:00", DuracionHoras = 4.0, Activo = 1 }
+            };
+            var plan = new AgPlanOleada(
+                32, 0, 0, new List<int> { 4, 5 }, fecha, fecha, 1, 1, 2,
+                new List<AgRanura> { ranuraNoche },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(32, fecha, ranuraNoche) });
+
+            var claveMismaAula = new AgClaveRelacionCobertura(1, "SUB1", 1, 1, 1, 10, 99, "I", "A", "PRESENCIAL");
+            var claveOtraAula = new AgClaveRelacionCobertura(1, "SUB1", 1, 1, 1, 20, 99, "I", "A", "PRESENCIAL");
+
+            var conservadaSolapada = new List<AgSesionCobertura>
+            {
+                new AgSesionCobertura(claveMismaAula, "CONSERVADA", 1, 100, fecha, TimeSpan.FromHours(19), TimeSpan.FromHours(21), 2.0)
+            };
+            var conservadasSinChoque = new List<AgSesionCobertura>
+            {
+                new AgSesionCobertura(claveOtraAula, "CONSERVADA", 2, 100, fecha, TimeSpan.FromHours(18), TimeSpan.FromHours(22), 4.0),
+                new AgSesionCobertura(claveMismaAula, "CONSERVADA", 3, 100, fecha, TimeSpan.FromHours(8), TimeSpan.FromHours(12), 4.0),
+                new AgSesionCobertura(claveMismaAula, "CONSERVADA", 4, 100, fecha, TimeSpan.FromHours(13), TimeSpan.FromHours(17), 4.0)
+            };
+
+            var informeChoque = new InformeFactibilidad();
+            var informeLibre = new InformeFactibilidad();
+
+            // Act
+            AgValidadorVentana.ValidarColisionesPlan(aula, new List<AgPlanOleada> { plan }, informeChoque, bloques, conservadaSolapada);
+            AgValidadorVentana.ValidarColisionesPlan(aula, new List<AgPlanOleada> { plan }, informeLibre, bloques, conservadasSinChoque);
+
+            // Assert
+            informeChoque.EsFactible.Should().BeFalse();
+            informeChoque.BloqueosCriticos.Should().Contain(b => b.Contains("D14_PATRONES_SOLAPADOS") && b.Contains("2027-02-11"));
+            informeLibre.EsFactible.Should().BeTrue();
+            informeLibre.BloqueosCriticos.Should().NotContain(b => b.Contains("D14_PATRONES_SOLAPADOS"));
+        }
+
+        [Fact]
+        public void ValidarColisionesPlan_WhenBloqueNoResolubleYExisteConservadaEnMismaAula_ShouldBloquearD14PatronesSolapados()
+        {
+            // Arrange (Fase 2658 / Fase 2659 #3): sesión planificada cuyo bloque horario no se puede resolver (catálogo vacío)
+            // en un aula con sesión conservada existente -> no puede verificarse ausencia de solape y debe bloquear D14.
+            var aula = new AgAula { Id = 10, IdSede = 1, IdPrograma = 1, Semestre = "I", Grupo = "A" };
+            var fecha = new DateTime(2027, 2, 11);
+            var ranuraNoche = new AgRanura(4, AgFranjaJornada.NOCHE, 4.0);
+            var bloquesVacios = new List<AgBloqueHorario>();
+            var plan = new AgPlanOleada(
+                32, 0, 0, new List<int> { 4, 5 }, fecha, fecha, 1, 1, 2,
+                new List<AgRanura> { ranuraNoche },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(32, fecha, ranuraNoche) });
+
+            var claveMismaAula = new AgClaveRelacionCobertura(1, "SUB1", 1, 1, 1, 10, 99, "I", "A", "PRESENCIAL");
+            var conservadas = new List<AgSesionCobertura>
+            {
+                new AgSesionCobertura(claveMismaAula, "CONSERVADA", 1, 100, fecha, TimeSpan.FromHours(18), TimeSpan.FromHours(22), 4.0)
+            };
+
+            var informe = new InformeFactibilidad();
+
+            // Act
+            AgValidadorVentana.ValidarColisionesPlan(aula, new List<AgPlanOleada> { plan }, informe, bloquesVacios, conservadas);
+
+            // Assert
+            informe.EsFactible.Should().BeFalse();
+            informe.BloqueosCriticos.Should().Contain(b =>
+                b.Contains("D14_PATRONES_SOLAPADOS")
+                && b.Contains("2027-02-11")
+                && b.Contains("sin bloque horario verificable"));
+        }
+
+        [Fact]
+        public void ValidarColisionesPlan_WhenBloqueNoResolubleYSinConservadas_ShouldBloquearD14PatronesSolapados()
+        {
+            // Arrange (Fase 2661 / Fase 2662 #1): sesión planificada con ranura sin bloque resoluble en catálogo y sin conservadas -> D14 fail-closed.
+            var aula = new AgAula { Id = 10, IdSede = 1, IdPrograma = 1, Semestre = "I", Grupo = "A" };
+            var fecha = new DateTime(2027, 2, 11);
+            var ranuraNoche = new AgRanura(4, AgFranjaJornada.NOCHE, 4.0);
+            var bloquesSinDia4 = new List<AgBloqueHorario>
+            {
+                new AgBloqueHorario { Id = 5, DiaSemanaNumero = 5, Franja = "NOCHE", HoraInicio = "18:00", HoraFin = "22:00", DuracionHoras = 4.0, Activo = 1 }
+            };
+            var plan = new AgPlanOleada(
+                32, 0, 0, new List<int> { 4, 5 }, fecha, fecha, 1, 1, 2,
+                new List<AgRanura> { ranuraNoche },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(32, fecha, ranuraNoche) });
+
+            var informe = new InformeFactibilidad();
+
+            // Act
+            AgValidadorVentana.ValidarColisionesPlan(aula, new List<AgPlanOleada> { plan }, informe, bloquesSinDia4, conservadas: null);
+
+            // Assert
+            informe.EsFactible.Should().BeFalse();
+            informe.BloqueosCriticos.Should().ContainSingle(b =>
+                b.Contains("D14_PATRONES_SOLAPADOS")
+                && b.Contains("2027-02-11")
+                && b.Contains("sin bloque horario verificable"));
+        }
+
+        [Fact]
+        public void ValidarColisionesPlan_WhenBloqueNoResolubleYConservadaSolapadaConMultiplesSesiones_ShouldBloquearUnaSolaVezPorFechaYFranja()
+        {
+            // Arrange (Fase 2661 / Fase 2662 #4): múltiples sesiones sin bloque resoluble en la misma fecha/franja + conservada solapada
+            // -> emite bloqueo D14 una sola vez por (fecha, franja) sin duplicar mensajes.
+            var aula = new AgAula { Id = 10, IdSede = 1, IdPrograma = 1, Semestre = "I", Grupo = "A" };
+            var fecha = new DateTime(2027, 2, 11);
+            var ranuraNoche = new AgRanura(4, AgFranjaJornada.NOCHE, 4.0);
+            var bloquesVacios = new List<AgBloqueHorario>();
+
+            var plan32 = new AgPlanOleada(
+                32, 0, 0, new List<int> { 4, 5 }, fecha, fecha, 1, 1, 2,
+                new List<AgRanura> { ranuraNoche },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(32, fecha, ranuraNoche) });
+            var plan33 = new AgPlanOleada(
+                33, 0, 1, new List<int> { 4, 5 }, fecha, fecha, 1, 1, 2,
+                new List<AgRanura> { ranuraNoche },
+                new List<AgSesionPlanificada> { new AgSesionPlanificada(33, fecha, ranuraNoche) });
+
+            var claveMismaAula = new AgClaveRelacionCobertura(1, "SUB1", 1, 1, 1, 10, 99, "I", "A", "PRESENCIAL");
+            var conservadas = new List<AgSesionCobertura>
+            {
+                new AgSesionCobertura(claveMismaAula, "CONSERVADA", 1, 100, fecha, TimeSpan.FromHours(18), TimeSpan.FromHours(22), 4.0)
+            };
+
+            var informe = new InformeFactibilidad();
+
+            // Act
+            AgValidadorVentana.ValidarColisionesPlan(aula, new List<AgPlanOleada> { plan32, plan33 }, informe, bloquesVacios, conservadas);
+
+            // Assert
+            informe.EsFactible.Should().BeFalse();
+            informe.BloqueosCriticos.Should().ContainSingle(b =>
+                b.Contains("D14_PATRONES_SOLAPADOS")
+                && b.Contains("2027-02-11")
+                && b.Contains("sin bloque horario verificable"));
+        }
     }
 }
 

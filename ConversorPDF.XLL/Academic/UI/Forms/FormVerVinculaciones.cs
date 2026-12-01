@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Drawing;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -40,8 +41,13 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
         private Dictionary<int, EstadoConflicto> _estadoSesiones;
         private readonly Dictionary<int, List<ViolacionSesionInfo>> _violacionesPorSesion;
         private readonly List<ViolacionSesionInfo> _violacionesGlobales;
+        private readonly Dictionary<int, List<SolapeSesionInfo>> _solapesPorSesion;
         private int _totalViolacionesHard;
         private int _sesionesConViolacionHard;
+        private int _sesionesConSolape;
+        private int _sesionesSinHorarioLegible;
+        private int _sesionesSinFecha;
+        private int _sesionesSinCohorte;
         private ContextMenuStrip _contextMenu;
         private TreeNode _nodoSeleccionadoContextual;
         private readonly ITrayectoEncoderService _trayectoEncoderService;
@@ -53,6 +59,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
         internal IReadOnlyDictionary<int, List<ViolacionSesionInfo>> ViolacionesPorSesion => _violacionesPorSesion;
         internal IReadOnlyList<ViolacionSesionInfo> ViolacionesGlobales => _violacionesGlobales;
         internal TreeView TreeVinculaciones => treeVinculaciones;
+        internal string ResumenTexto => lblTotal?.Text;
 
         public FormVerVinculaciones(List<SesionListItem> items, IDbConnection dbConnection, dynamic excelApp, AgModoDatos modo = null, CuadreCorrida cuadreEsperado = null)
         {
@@ -69,6 +76,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             _estadoSesiones = new Dictionary<int, EstadoConflicto>();
             _violacionesPorSesion = new Dictionary<int, List<ViolacionSesionInfo>>();
             _violacionesGlobales = new List<ViolacionSesionInfo>();
+            _solapesPorSesion = new Dictionary<int, List<SolapeSesionInfo>>();
 
             if (_modo.EsModoAg)
             {
@@ -662,8 +670,18 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             }
         }
 
+        /// <summary>
+        /// Construye el árbol según la vista activa, limpiando primero el estado de solapes
+        /// para evitar residuos al cambiar entre vistas (Ronda 611, Fase 2676).
+        /// </summary>
         internal void ConstruirArbol()
         {
+            _solapesPorSesion.Clear();
+            _sesionesConSolape = 0;
+            _sesionesSinHorarioLegible = 0;
+            _sesionesSinFecha = 0;
+            _sesionesSinCohorte = 0;
+
             if (_vistaActual == VistaVinculaciones.PorAsignaturas)
                 ConstruirArbolPorAsignaturas();
             else if (_vistaActual == VistaVinculaciones.PorSemestres)
@@ -733,8 +751,40 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             }
         }
 
-        private void ConstruirArbolPorAsignaturas()
+        /// <summary>
+        /// Construye el árbol de vinculaciones agrupado por Docente → Asignatura (por Programa) → Sesión (Nivel 3),
+        /// analizando solapes de cohorte y salón físico sobre sesiones no-Plataforma (Rondas 610–614, Fases 2667–2687).
+        /// </summary>
+        internal void ConstruirArbolPorAsignaturas()
         {
+            _solapesPorSesion.Clear();
+            _sesionesConSolape = 0;
+            _sesionesSinHorarioLegible = 0;
+            _sesionesSinFecha = 0;
+            _sesionesSinCohorte = 0;
+
+            var analisisSolapes = SesionSolapeAnalyzer.Analizar(
+                _items,
+                out _sesionesSinHorarioLegible,
+                out _sesionesSinFecha,
+                out _sesionesSinCohorte);
+            foreach (var kvp in analisisSolapes)
+            {
+                _solapesPorSesion[kvp.Key] = kvp.Value;
+            }
+
+            int sesionesPlataforma = _items.Count(s => s != null && ModalidadTutoriaCatalog.EsPlataforma(s.Modalidad));
+            // Fase 2679: contar sesiones distintas (por IdSesion) para evitar inflación ante filas duplicadas.
+            _sesionesConSolape = _items
+                .Where(s => s != null
+                    && !ModalidadTutoriaCatalog.EsPlataforma(s.Modalidad)
+                    && _solapesPorSesion.TryGetValue(s.IdSesion, out var solapesItem)
+                    && solapesItem != null
+                    && solapesItem.Count > 0)
+                .Select(s => s.IdSesion)
+                .Distinct()
+                .Count();
+
             treeVinculaciones.Nodes.Clear();
             treeVinculaciones.BeginUpdate();
 
@@ -749,16 +799,52 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                     NodeFont = _boldFont
                 };
 
+                // Fases 2687, 2692, 2702 y 2704: alinear agrupación nivel 2 con las identidades y normalización canónica
+                // del analizador (IdPrograma, IdSede, IdAsignatura/CodMateria y Semestre), conservando etiquetas legibles.
                 var asignaturas = grupoDocente
-                    .GroupBy(s => new { s.SedeCiudad, s.AsignaturaNombre, s.Semestre })
-                    .OrderBy(g => g.Key.SedeCiudad)
-                    .ThenBy(g => g.Key.Semestre)
-                    .ThenBy(g => g.Key.AsignaturaNombre);
+                    .GroupBy(s => new
+                    {
+                        ProgramaKey = s.IdPrograma > 0
+                            ? s.IdPrograma.ToString(CultureInfo.InvariantCulture)
+                            : SesionSolapeAnalyzer.NormalizarClave(!string.IsNullOrWhiteSpace(s.ProgramaAbreviatura)
+                                ? s.ProgramaAbreviatura
+                                : s.ProgramaNombre),
+                        SedeKey = s.IdSede > 0
+                            ? s.IdSede.ToString(CultureInfo.InvariantCulture)
+                            : SesionSolapeAnalyzer.NormalizarClave(s.SedeCiudad),
+                        AsignaturaKey = s.IdAsignatura > 0
+                            ? "ID:" + s.IdAsignatura.ToString(CultureInfo.InvariantCulture)
+                            : (!string.IsNullOrWhiteSpace(s.AsignaturaCodMateria)
+                                ? "COD:" + SesionSolapeAnalyzer.NormalizarClave(s.AsignaturaCodMateria)
+                                : "NOM:" + SesionSolapeAnalyzer.NormalizarClave(s.AsignaturaNombre)),
+                        Semestre = SesionSolapeAnalyzer.NormalizarClave(s.Semestre)
+                    })
+                    .OrderBy(g => g.Key.SedeKey, StringComparer.Ordinal)
+                    .ThenBy(g => SemestreParser.Parsear(g.Key.Semestre))
+                    .ThenBy(g => g.Key.Semestre, StringComparer.Ordinal)
+                    .ThenBy(g => g.Key.AsignaturaKey, StringComparer.Ordinal)
+                    .ThenBy(g => g.Key.ProgramaKey, StringComparer.Ordinal);
 
                 foreach (var grupoAsignatura in asignaturas)
                 {
                     double horasSubtotal = Math.Round(grupoAsignatura.Sum(s => s.Horas), 1);
-                    string sede = grupoAsignatura.Key.SedeCiudad ?? "SIN SEDE";
+                    // Fase 2705: si SedeCiudad viene vacía pero existe IdSede > 0, mostrar "SEDE #IdSede".
+                    string sede = grupoAsignatura
+                        .Select(s => s.SedeCiudad)
+                        .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
+                    if (string.IsNullOrWhiteSpace(sede))
+                    {
+                        int idSedeGrupo = grupoAsignatura.Select(s => s.IdSede).FirstOrDefault(v => v > 0);
+                        sede = idSedeGrupo > 0
+                            ? "SEDE #" + idSedeGrupo.ToString(CultureInfo.InvariantCulture)
+                            : "SIN SEDE";
+                    }
+                    string asignaturaEtiqueta = grupoAsignatura
+                        .Select(s => s.AsignaturaNombre)
+                        .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? string.Empty;
+                    string semestreEtiqueta = grupoAsignatura
+                        .Select(s => s.Semestre)
+                        .FirstOrDefault(v => !string.IsNullOrWhiteSpace(v)) ?? string.Empty;
 
                     // Calcular rango de fechas (mínima y máxima) basándose en las sesiones del Nivel 3
                     var fechasValidas = grupoAsignatura.Where(s => s.FechaSesion.HasValue).Select(s => s.FechaSesion.Value).ToList();
@@ -770,17 +856,37 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                         rangoFechas = $"{minDate} | {maxDate}";
                     }
 
+                    // Nivel 2 (Fases 2667 y 2685): contar sesiones distintas no-Plataforma con solape.
+                    int solapesEnAsignatura = grupoAsignatura
+                        .Where(s => !ModalidadTutoriaCatalog.EsPlataforma(s.Modalidad)
+                            && _solapesPorSesion.TryGetValue(s.IdSesion, out var solapesItem)
+                            && solapesItem != null
+                            && solapesItem.Count > 0)
+                        .Select(s => s.IdSesion)
+                        .Distinct()
+                        .Count();
+                    string sufijoSolapeAsignatura = solapesEnAsignatura > 0
+                        ? $" — ⚠️ {solapesEnAsignatura} {(solapesEnAsignatura == 1 ? "solape" : "solapes")}"
+                        : string.Empty;
+                    string programaEtiqueta = grupoAsignatura
+                        .Select(s => !string.IsNullOrWhiteSpace(s.ProgramaAbreviatura) ? s.ProgramaAbreviatura : s.ProgramaNombre)
+                        .FirstOrDefault(p => !string.IsNullOrWhiteSpace(p)) ?? string.Empty;
+                    string segmentoPrograma = !string.IsNullOrWhiteSpace(programaEtiqueta)
+                        ? $" | {programaEtiqueta}"
+                        : string.Empty;
+
                     var nodoAsignatura = new TreeNode(
-                        $"📍 {rangoFechas} | {sede} | {horasSubtotal}h | {grupoAsignatura.Key.Semestre} | {grupoAsignatura.Key.AsignaturaNombre}")
+                        $"📍 {rangoFechas} | {sede} | {horasSubtotal}h{segmentoPrograma} | {semestreEtiqueta} | {asignaturaEtiqueta}{sufijoSolapeAsignatura}")
                     {
-                        ForeColor = Color.DarkBlue,
+                        ForeColor = solapesEnAsignatura > 0 ? Color.DarkRed : Color.DarkBlue,
                         NodeFont = _boldFont,
                         Tag = grupoAsignatura.FirstOrDefault() // Permite editar vinculación desde el nivel 2
                     };
 
                     foreach (var sesion in grupoAsignatura.OrderBy(s => s.FechaSesion))
                     {
-                        nodoAsignatura.Nodes.Add(CrearNodoSesion(sesion));
+                        _solapesPorSesion.TryGetValue(sesion.IdSesion, out var solapesSesion);
+                        nodoAsignatura.Nodes.Add(CrearNodoSesion(sesion, false, solapesSesion));
                     }
 
                     nodoDocente.Nodes.Add(nodoAsignatura);
@@ -790,10 +896,75 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             }
 
             treeVinculaciones.EndUpdate();
-            lblTotal.Text = $"{_items.Count} sesiones · Vista: ASIGNATURAS";
-            lblTotal.ForeColor = Color.Black;
+
+            string resumenBase = $"{_items.Count} sesiones · Vista: ASIGNATURAS";
+            if (_sesionesConSolape > 0)
+            {
+                lblTotal.Text = $"⛔ Solapes: {_sesionesConSolape} sesiones | {resumenBase}";
+                lblTotal.ForeColor = Color.DarkRed;
+            }
+            else
+            {
+                lblTotal.Text = resumenBase;
+                lblTotal.ForeColor = Color.Black;
+            }
+
+            if (_sesionesSinHorarioLegible > 0)
+            {
+                lblTotal.Text += $" | {_sesionesSinHorarioLegible} sin horario legible";
+            }
+
+            if (_sesionesSinFecha > 0)
+            {
+                lblTotal.Text += $" | {_sesionesSinFecha} sin fecha";
+            }
+
+            if (_sesionesSinCohorte > 0)
+            {
+                lblTotal.Text += $" | {_sesionesSinCohorte} sin cohorte";
+            }
+
+            LoggerHelper.Info(
+                $"[FormVerVinculaciones] Vista asignaturas: {_sesionesConSolape} sesiones con solape, {sesionesPlataforma} en Plataforma exentas, {_sesionesSinHorarioLegible} sin horario legible, {_sesionesSinFecha} sin fecha, {_sesionesSinCohorte} sin cohorte.");
+
             ExpandirHastaNivel(1);
+            if (_sesionesConSolape > 0)
+            {
+                ExpandirRamasConSolape();
+            }
             AgregarNodoViolacionesGlobales();
+        }
+
+        /// <summary>
+        /// Expande únicamente los nodos de asignatura (nivel 2) que contienen al menos una sesión
+        /// no-Plataforma con solape para hacer visible la alerta roja del tercer nivel sin desplegar
+        /// ramas limpias (Ronda 616, Fase 2696).
+        /// </summary>
+        private void ExpandirRamasConSolape()
+        {
+            treeVinculaciones.BeginUpdate();
+            try
+            {
+                foreach (TreeNode nodoAsignatura in treeVinculaciones.Nodes.Cast<TreeNode>()
+                    .SelectMany(n => n.Nodes.Cast<TreeNode>()))
+                {
+                    bool contieneSolape = nodoAsignatura.Nodes.Cast<TreeNode>().Any(n =>
+                        n.Tag is SesionListItem s
+                        && !ModalidadTutoriaCatalog.EsPlataforma(s.Modalidad)
+                        && _solapesPorSesion.TryGetValue(s.IdSesion, out var lista)
+                        && lista != null
+                        && lista.Count > 0);
+
+                    if (contieneSolape)
+                    {
+                        nodoAsignatura.Expand();
+                    }
+                }
+            }
+            finally
+            {
+                treeVinculaciones.EndUpdate();
+            }
         }
 
         private void ConstruirArbolPorSemestres()
@@ -1470,10 +1641,16 @@ ORDER BY v.es_dura DESC, v.regla, v.id;";
 
         /// <summary>
         /// Crea un nodo de TreeView para representar una sesión académica (Nivel 3).
+        /// Resalta en rojo con tooltip descriptivo los solapes en sesiones no-Plataforma y blinda
+        /// el estilo azul (DarkBlue/LightCyan + 🌐 Plataforma) para sesiones en modalidad Plataforma.
         /// </summary>
         /// <param name="sesion">Los datos de la sesión académica.</param>
         /// <param name="mostrarSede">Indica si se debe concatenar la SedeCiudad al final del texto del nodo.</param>
-        private TreeNode CrearNodoSesion(SesionListItem sesion, bool mostrarSede = false)
+        /// <param name="solapes">Solapes detectados para la sesión (opcional; ignorado en sesiones Plataforma).</param>
+        private TreeNode CrearNodoSesion(
+            SesionListItem sesion,
+            bool mostrarSede = false,
+            IReadOnlyList<SolapeSesionInfo> solapes = null)
         {
             string fecha = sesion.FechaSesion.HasValue ? sesion.FechaSesion.Value.ToString("dd/MM/yyyy") : "S/F";
             string diaSemana = (sesion.DiaSemana?.ToUpper() ?? "S/D").PadRight(9);
@@ -1490,15 +1667,97 @@ ORDER BY v.es_dura DESC, v.regla, v.id;";
                 textoSesion += $" | {sede}";
             }
 
-            string sufijoPlataforma = esPlataforma ? " | 🌐 Plataforma" : "";
+            string sufijoPlataforma = esPlataforma ? " | 🌐 Plataforma" : string.Empty;
 
-            return new TreeNode($"{textoSesion}{sufijoPlataforma}")
+            // Regla 0 en UI: Plataforma nunca adopta la alerta roja ni su prefijo/sufijo ni su tooltip.
+            bool tieneSolape = !esPlataforma && solapes != null && solapes.Count > 0;
+
+            var nodo = new TreeNode(
+                tieneSolape ? $"⛔ {textoSesion}{sufijoPlataforma} | ⛔ SOLAPE" : $"{textoSesion}{sufijoPlataforma}")
             {
                 Tag = sesion,
-                ForeColor = esPlataforma ? Color.DarkBlue : SystemColors.ControlText,
-                BackColor = esPlataforma ? Color.LightCyan : SystemColors.Window,
+                ForeColor = tieneSolape ? Color.Firebrick : (esPlataforma ? Color.DarkBlue : SystemColors.ControlText),
+                BackColor = tieneSolape ? Color.FromArgb(255, 205, 210) : (esPlataforma ? Color.LightCyan : SystemColors.Window),
                 NodeFont = _regularFont
             };
+
+            if (tieneSolape)
+            {
+                nodo.ToolTipText = ObtenerDetalleSolape(solapes);
+            }
+
+            return nodo;
+        }
+
+        /// <summary>
+        /// Construye el texto determinista del tooltip para una sesión no-Plataforma con solapes de programación,
+        /// agrupando por dimensiones de la contraparte (semestre, sede, <c>IdSede</c>, programa) y salón físico
+        /// ordenados ordinalmente (Rondas 610–615, Fases 2667, 2680, 2688, 2691).
+        /// </summary>
+        /// <param name="solapes">Lista no vacía de solapes detectados para la sesión.</param>
+        private string ObtenerDetalleSolape(IReadOnlyList<SolapeSesionInfo> solapes)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("⛔ SOLAPE DE PROGRAMACIÓN");
+
+            // Fase 2680: orden determinista independiente del recorrido interno del diccionario.
+            var ordenados = solapes
+                .OrderBy(s => s.Fecha)
+                .ThenBy(s => s.IdSesionContraparte)
+                .ToList();
+
+            // Fases 2688, 2691 y 2695: agrupar cabecera de cohorte por contraparte omitiendo segmentos vacíos.
+            foreach (var grupoCohorte in ordenados
+                .Where(s => (s.Tipo & TipoSolapeSesion.MismaCohorte) != 0)
+                .GroupBy(s => new { s.SemestreContraparte, s.SedeContraparte, s.IdSedeContraparte, s.ProgramaContraparte })
+                .OrderBy(g => g.Key.SemestreContraparte, StringComparer.Ordinal)
+                .ThenBy(g => g.Key.SedeContraparte, StringComparer.Ordinal)
+                .ThenBy(g => g.Key.IdSedeContraparte)
+                .ThenBy(g => g.Key.ProgramaContraparte, StringComparer.Ordinal))
+            {
+                var partes = new List<string>();
+                if (!string.IsNullOrWhiteSpace(grupoCohorte.Key.SemestreContraparte))
+                {
+                    partes.Add(grupoCohorte.Key.SemestreContraparte);
+                }
+
+                if (!string.IsNullOrWhiteSpace(grupoCohorte.Key.SedeContraparte))
+                {
+                    partes.Add(grupoCohorte.Key.SedeContraparte);
+                }
+
+                if (grupoCohorte.Key.IdSedeContraparte > 0)
+                {
+                    partes.Add("#" + grupoCohorte.Key.IdSedeContraparte.ToString(CultureInfo.InvariantCulture));
+                }
+
+                if (!string.IsNullOrWhiteSpace(grupoCohorte.Key.ProgramaContraparte))
+                {
+                    partes.Add(grupoCohorte.Key.ProgramaContraparte);
+                }
+
+                sb.AppendLine("Misma cohorte (semestre) — " + string.Join(" | ", partes));
+                foreach (var s in grupoCohorte)
+                {
+                    sb.AppendLine($"   • {s.AsignaturaContraparte} | {s.DocenteContraparte} | {s.HorarioContraparte}");
+                }
+            }
+
+            var solapesSalon = ordenados
+                .Where(s => (s.Tipo & TipoSolapeSesion.MismoSalon) != 0)
+                .GroupBy(s => s.SalonContraparte)
+                .OrderBy(g => g.Key, StringComparer.Ordinal);
+
+            foreach (var grupoSalon in solapesSalon)
+            {
+                sb.AppendLine($"Mismo salón — {grupoSalon.Key}");
+                foreach (var s in grupoSalon)
+                {
+                    sb.AppendLine($"   • {s.AsignaturaContraparte} | {s.SemestreContraparte} | {s.DocenteContraparte} | {s.HorarioContraparte}");
+                }
+            }
+
+            return sb.ToString().TrimEnd();
         }
 
         /// <summary>

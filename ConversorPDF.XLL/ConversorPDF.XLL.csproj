@@ -365,12 +365,15 @@
     <Compile Include="Academic\Domain\Models\AcademicDateAdjustment.cs" />
     <Compile Include="Academic\Domain\Models\AcademicDateAdjustmentBuilder.cs" />
     <Compile Include="Academic\Domain\Enums\EstadoConflicto.cs" />
+    <Compile Include="Academic\Domain\Enums\TipoSolapeSesion.cs" />
     <Compile Include="Academic\Domain\Models\SalvedadConflicto.cs" />
+    <Compile Include="Academic\Domain\Models\SolapeSesionInfo.cs" />
     <Compile Include="Academic\Domain\Models\FranjaHoraria.cs" />
     <Compile Include="Academic\Application\Interfaces\ISalvedadConflictoRepository.cs" />
     <Compile Include="Academic\Application\Services\DiaSemanaNormalizador.cs" />
     <Compile Include="Academic\Application\Services\HorarioSesionParser.cs" />
     <Compile Include="Academic\Application\Services\SesionConflictAnalyzer.cs" />
+    <Compile Include="Academic\Application\Services\SesionSolapeAnalyzer.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV16_AddSalvedadesConflictos.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV17_AddTransporteSedeView.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Repositories\SalvedadConflictoRepository.cs" />

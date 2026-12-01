@@ -72,6 +72,52 @@ namespace ConversorPDF.Tests.Academic.UI.Integration
         }
 
         [TestMethod]
+        [DataRow(12)]
+        [DataRow(18)]
+        public void PrepararVinculacion_FechaFinCoincideConUltimaSesionMarcada(int diaUltimaSesion)
+        {
+            RunInSTA(() =>
+            {
+                using (var form = new FormSesionesAcademicas(() => null))
+                {
+                    var handle = form.Handle;
+                    foreach (var nombre in new[] { "cmbPeriodos", "cmbTerceros", "cmbSedes", "cmbAsignaturas" })
+                    {
+                        var combo = TestHelper.GetPrivateField<ComboBox>(form, nombre);
+                        combo.ValueMember = "Id";
+                        combo.DisplayMember = "Nombre";
+                        combo.DataSource = new[] { new { Id = 1, Nombre = "Prueba" } };
+                        combo.SelectedIndex = 0;
+                    }
+
+                    var fechaInicio = new DateTime(2026, 4, 1);
+                    var fechaFinOriginal = fechaInicio.AddDays(14);
+                    var ultimaSesion = new DateTime(2026, 4, diaUltimaSesion);
+                    TestHelper.GetPrivateField<DateTimePicker>(form, "dtpInicio").Value = fechaInicio;
+                    TestHelper.GetPrivateField<DateTimePicker>(form, "dtpFinal").Value = fechaFinOriginal;
+
+                    var grid = TestHelper.GetPrivateField<DataGridView>(form, "dgvSesiones");
+                    foreach (var fecha in new[] { ultimaSesion, fechaInicio.AddDays(19), fechaInicio.AddDays(1) })
+                    {
+                        var fila = grid.Rows[grid.Rows.Add()];
+                        fila.Cells["ColChecked"].Value = fecha != fechaInicio.AddDays(19);
+                        fila.Cells["ColFechaSesion"].Value = fecha;
+                        fila.Cells["ColHoras"].Value = 2;
+                        fila.Cells["ColHorario"].Value = "08:00-10:00";
+                        fila.Tag = new Sesion { IdTercero = 1, FechaSesion = fecha };
+                    }
+
+                    var sesiones = TestHelper.InvokePrivateMethod<List<Sesion>>(form, "PrepararSesionesDesdeGrid");
+                    var vinculo = TestHelper.InvokePrivateMethod<Vinculacion>(form, "PrepararVinculacionDesdeForm", sesiones);
+
+                    Assert.AreEqual(2, sesiones.Count);
+                    Assert.AreEqual(fechaInicio, vinculo.FechaInicio);
+                    Assert.AreEqual(ultimaSesion, vinculo.FechaFin);
+                }
+            });
+        }
+
+        [TestMethod]
         public void CargarEstado_PostGuardado_NoDebeContenerSesionesFantasma()
         {
             RunInSTA(() =>

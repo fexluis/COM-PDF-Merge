@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using ConversorPDF.XLL.Academic.Domain.Enums;
 using ConversorPDF.XLL.Academic.Domain.Interfaces;
 using ConversorPDF.XLL.Academic.Domain.Models;
@@ -552,24 +553,11 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                     LoggerHelper.Debug($"[AG-HARD] campeon HARD={mejorGlobal.HardViolations} detalle={detalleDuro} descuadre={descuadre:+#;-#;0} reglas=[{string.Join(", ", duras.Select(d => $"{d.Regla} x{d.Total}"))}]");
 
                     int vIdx = 1;
+                    var hardSerializer = new JavaScriptSerializer();
                     var listaDuras = (mejorGlobal.Violaciones ?? new List<AgViolacion>()).Where(v => v.EsDura).Take(50).ToList();
                     foreach (var v in listaDuras)
                     {
-                        AgGen genRef = null;
-                        if (v.IdGen.HasValue && mejorGlobal.Genes != null)
-                        {
-                            genRef = mejorGlobal.Genes.FirstOrDefault(g => g.Id == v.IdGen.Value);
-                        }
-
-                        int idAsig = genRef?.IdAsignatura ?? 0;
-                        int idSede = genRef?.IdSede ?? 0;
-                        int idAula = genRef?.IdAula ?? 0;
-                        int idTercero = genRef?.IdTercero ?? 0;
-                        string consentidaStr = genRef != null
-                            ? (contexto.EstaConsentida(idAsig, idSede) ? "True" : "False")
-                            : "—";
-
-                        LoggerHelper.Debug($"[AG-HARD] v{vIdx++} regla={v.Regla} gen={v.IdGen ?? 0} asig={idAsig} sede={idSede} aula={idAula} tercero={idTercero} consentida={consentidaStr} msg=\"{v.Mensaje}\"");
+                        LoggerHelper.Debug(FormatearLineaHardForense(vIdx++, v, mejorGlobal.Genes, contexto, hardSerializer));
                     }
 
                     // [AG-VAC] (Fase 2086, 2092)
@@ -807,6 +795,94 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
             {
                 cacheAptitud[huella] = new AgEntradaCacheAptitud(individuo);
             }
+        }
+
+        /// <summary>
+        /// Formatea una línea forense [AG-HARD] resolviendo genes implicados tanto por IdGen como por
+        /// DetalleJson.indicesGenes (usado por R1/R2/R3/R4/R7), exponiendo EsVacante, MotivoVacante,
+        /// DiasPatron, IdBloqueHorario, FechasGen, IdAula y cohorte Semestre/Grupo/Programa (Fase 2619).
+        /// </summary>
+        internal static string FormatearLineaHardForense(
+            int indice,
+            AgViolacion violacion,
+            IList<AgGen> genes,
+            AgContexto contexto)
+        {
+            return FormatearLineaHardForense(indice, violacion, genes, contexto, null);
+        }
+
+        private static string FormatearLineaHardForense(
+            int indice,
+            AgViolacion violacion,
+            IList<AgGen> genes,
+            AgContexto contexto,
+            JavaScriptSerializer serializer)
+        {
+            if (violacion == null)
+            {
+                return $"[AG-HARD] v{indice} violacion=null";
+            }
+
+            var implicados = new List<AgGen>();
+            if (genes != null && genes.Count > 0)
+            {
+                if (violacion.IdGen.HasValue)
+                {
+                    var porId = genes.FirstOrDefault(g => g.Id == violacion.IdGen.Value);
+                    if (porId != null)
+                    {
+                        implicados.Add(porId);
+                    }
+                }
+
+                if (implicados.Count == 0 && !string.IsNullOrWhiteSpace(violacion.DetalleJson) && violacion.DetalleJson != "{}")
+                {
+                    try
+                    {
+                        var ser = serializer ?? new JavaScriptSerializer();
+                        var det = ser.Deserialize<AgDiagnosticoInfactibilidad.DetalleViolacionDto>(violacion.DetalleJson);
+                        if (det?.indicesGenes != null)
+                        {
+                            foreach (int idxGen in det.indicesGenes.Distinct())
+                            {
+                                if (idxGen >= 0 && idxGen < genes.Count && genes[idxGen] != null)
+                                {
+                                    implicados.Add(genes[idxGen]);
+                                }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // DetalleJson no parseable: conservar salida base sin interrumpir el diagnóstico
+                    }
+                }
+            }
+
+            var genRef = implicados.FirstOrDefault();
+            long idGen = violacion.IdGen ?? (genRef?.Id ?? 0);
+            int idAsig = genRef?.IdAsignatura ?? 0;
+            int idSede = genRef?.IdSede ?? 0;
+            int idAula = genRef?.IdAula ?? 0;
+            int idTercero = genRef?.IdTercero ?? 0;
+            string consentidaStr = genRef != null && contexto != null
+                ? (contexto.EstaConsentida(idAsig, idSede) ? "True" : "False")
+                : "—";
+
+            string detalleForense = string.Empty;
+            bool esReglaOcupacion = violacion.Regla == AgReglaViolacion.R2_SuperposicionAula
+                || violacion.Regla == AgReglaViolacion.R3_SuperposicionGrupo
+                || violacion.Regla == AgReglaViolacion.R4_DosAsignaturasMismoDia;
+            if (esReglaOcupacion && implicados.Count > 0)
+            {
+                var segmentos = implicados.Select(g =>
+                    $"asig={g.IdAsignatura},aula={g.IdAula},cohorte={g.Semestre}/{g.Grupo}/P{g.IdPrograma}," +
+                    $"tercero={g.IdTercero},vacante={g.EsVacante},motivo={g.MotivoVacante}," +
+                    $"patron={g.DiasPatron},bloque={g.IdBloqueHorario},fechas=[{g.FechasGenStr}]");
+                detalleForense = $" genes=[{string.Join(" | ", segmentos)}]";
+            }
+
+            return $"[AG-HARD] v{indice} regla={violacion.Regla} gen={idGen} asig={idAsig} sede={idSede} aula={idAula} tercero={idTercero} consentida={consentidaStr}{detalleForense} msg=\"{violacion.Mensaje}\"";
         }
 
         private struct AgEntradaCacheAptitud

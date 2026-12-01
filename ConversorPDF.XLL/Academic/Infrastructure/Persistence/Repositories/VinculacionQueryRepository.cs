@@ -434,10 +434,11 @@ WHERE IdCorrida = @idCorrida;";
                 parameters.Add("subunidad", subunidad);
             }
 
-            if (!string.IsNullOrEmpty(semestre))
+            if (!string.IsNullOrWhiteSpace(semestre))
             {
-                sql.Append(" AND Semestre = @semestre");
-                parameters.Add("semestre", semestre);
+                // Se compara solo el tramo anterior al separador de grupo.
+                sql.Append(" AND UPPER(TRIM(SUBSTR(Semestre, 1, INSTR(Semestre || '-', '-') - 1))) = @semestre");
+                parameters.Add("semestre", semestre.Split('-')[0].Trim().ToUpperInvariant());
             }
 
             if (soloViaticas)

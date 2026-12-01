@@ -175,6 +175,26 @@ namespace ConversorPDF.Tests.Integration.Academic
         }
 
         [Fact]
+        public async Task FiltroPorSemestreBase_CoincideEnListaYResumenStaging()
+        {
+            _conn.Execute(@"
+                UPDATE ag_vinculaciones SET semestre = 'I-A' WHERE id = 100;
+                UPDATE ag_vinculaciones SET semestre = 'II-A' WHERE id = 101;");
+
+            var lista = await _repo.GetSesionesAsync(idSede: null, idTercero: null, idPeriodo: null,
+                idPrograma: null, modalidadPrograma: null, subunidad: null, semestre: "I", soloViaticas: false,
+                fechaDesde: null, fechaHasta: null, limit: -1, offset: 0, ct: CancellationToken.None, idCorrida: 44);
+            var resumen = await _repo.GetResumenStagingAsync(idCorrida: 44, idSede: null, idTercero: null,
+                idPeriodo: null, idPrograma: null, modalidadPrograma: null, subunidad: null, semestre: "I",
+                soloViaticas: false, fechaDesde: null, fechaHasta: null, ct: CancellationToken.None);
+
+            lista.IsSuccess.Should().BeTrue(lista.IsFailure ? lista.Error : string.Empty);
+            lista.Value.Select(s => s.IdSesion).Should().BeEquivalentTo(new[] { 1000, 1001 });
+            resumen.IsSuccess.Should().BeTrue(resumen.IsFailure ? resumen.Error : string.Empty);
+            resumen.Value.SesionesConFiltros.Should().Be(lista.Value.Count);
+        }
+
+        [Fact]
         public async Task GetResumenStagingAsync_SinFiltrosDeUi_LasSesionesCoinciden()
         {
             var res = await _repo.GetResumenStagingAsync(
