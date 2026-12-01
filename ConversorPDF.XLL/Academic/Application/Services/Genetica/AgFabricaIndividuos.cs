@@ -430,22 +430,24 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                         fechaInicio = planOleada.FechaInicio;
                         fechaFin = planOleada.FechaFin;
                         diasK = planOleada.DiasPatron.ToList();
-                        // Fase 2436 / Fase 2440: En 5 días no permitir singleton en diasK para materias automáticas; expandir a banda completa sin singleton y sincronizar ranurasPatron
-                        if (string.IsNullOrWhiteSpace(aa?.DiasPatron) && diasK.Count == 1 && aula != null && !string.IsNullOrWhiteSpace(aula.DiasVentana))
+                        bool patronExpandido = false;
+                        // Fase 2436 / Fase 2440 / Fase 2592 / Fase 2595: Guardia final universal contra singleton en diasK e invalidación de plan fechado
+                        if (AgPatronDiasMinimos.EsInsuficiente(diasK) && aula != null && !string.IsNullOrWhiteSpace(aula.DiasVentana))
                         {
                             var vAula = AgCarriles.Ventana(aula.DiasVentana);
-                            if (vAula.Count == 5)
+                            if (vAula.Count >= AgPatronDiasMinimos.MinimoDias)
                             {
-                                bool? esMarVie = aa != null ? AgPlanificadorPatronSemanal.DetectarEsMarVie(aa) : true;
-                                var bandaCompleta = AgCarriles.BandaSinSingletonParaDia(vAula, diasK[0], esMarVie ?? true);
-                                if (bandaCompleta != null)
+                                var normalizados = AgPatronDiasMinimos.Normalizar(diasK, vAula, completar: true);
+                                if (normalizados.Count >= AgPatronDiasMinimos.MinimoDias)
                                 {
-                                    diasK = bandaCompleta.ToList();
+                                    diasK = normalizados.ToList();
 
                                     ranurasPatron = AgRanuras.PorVentana(
                                         aula.DiasVentana, contexto.Bloques, aula.Jornada, horasEfectivas)
-                                        .Where(r => bandaCompleta.Contains(r.Dia))
+                                        .Where(r => normalizados.Contains(r.Dia))
                                         .ToList();
+
+                                    patronExpandido = true;
                                 }
                             }
                         }
@@ -453,7 +455,8 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                         {
                             ranurasPatron = planOleada.RanurasPatron;
                         }
-                        sesionesPlanificadas = planOleada.Sesiones;
+                        // Fase 2595: Si el patrón fue expandido de 1 a 2 días, las sesiones fechadas originales (de 1 día) quedan invalidadas para recalcular fechas por ranura
+                        sesionesPlanificadas = patronExpandido ? null : planOleada.Sesiones;
                     }
                     else
                     {

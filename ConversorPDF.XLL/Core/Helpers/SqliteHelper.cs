@@ -382,7 +382,8 @@ namespace ConversorPDF.XLL.Core.Helpers
                 new MigrationV81_AddAgGenFechasGen(),                 // FASE 1815: columna fechas_gen en ag_gen
                 new MigrationV82_AddAgCandidatoPlanAprobado(),       // T4: candidato y ratificación aditivos
                 new MigrationV83_AddAgPeriodoVentanaAuditoria(),     // FASE 1854: auditoría de extensión de ventana en periodos
-                new MigrationV84_AddAgCorridaVacantesConsentidas()   // FASE 1885: columna vacantes_consentidas en ag_corrida
+                new MigrationV84_AddAgCorridaVacantesConsentidas(),  // FASE 1885: columna vacantes_consentidas en ag_corrida
+                new MigrationV85_NormalizarDiasPatronUnDia()         // FASE 2576: normalización de patrones de un solo día en ag_aula_asignatura
             };
             return new SchemaMigrator(migrations, new VaultPersister(), new LoggerAdapter());
         }

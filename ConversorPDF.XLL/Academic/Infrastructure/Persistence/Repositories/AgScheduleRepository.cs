@@ -221,6 +221,254 @@ ON CONFLICT(id_aula, id_asignatura) DO NOTHING;";
             }
         }
 
+        /// <summary>
+        /// Evalúa en memoria la normalización de un patrón de entrada explícito de aula-asignatura (Fase 2575 / Fase 2612).
+        /// Los registros con OrigenPatron="AUTOMATICO" no se modifican ni completan (el motor deriva su patrón).
+        /// Si el patrón explícito tiene menos de 2 días efectivos:
+        /// - Modo Rechazar: retorna Result.Failure.
+        /// - Modo Completar: asigna el segundo día más cercano dentro de la ventana del aula y retorna Result.Success.
+        /// </summary>
+        public static Result NormalizarPatronEntrada(AgAula aula, AgAulaAsignatura aa, AgModoPatronUnDia modo)
+        {
+            if (aula == null || aa == null) return Result.Success();
+
+            // Fase 2612: No mutar registros AUTOMATICO en memoria para evitar divergencia con catálogo
+            if (string.Equals(aa.OrigenPatron, "AUTOMATICO", StringComparison.OrdinalIgnoreCase))
+            {
+                return Result.Success();
+            }
+
+            var ventanaAula = AgDiasVentana.Dias(aula.DiasVentana);
+            var diasEntrada = AgDiasVentana.Dias(aa.DiasPatron);
+
+            if (diasEntrada.Count > 0)
+            {
+                // Fase 2586: Evaluar insuficiencia sobre los días efectivos que caen dentro de la ventana
+                var diasDentro = diasEntrada
+                    .Where(d => ventanaAula.Contains(d))
+                    .Distinct()
+                    .OrderBy(d => d)
+                    .ToList();
+
+                if (AgPatronDiasMinimos.EsInsuficiente(diasDentro))
+                {
+                    if (modo == AgModoPatronUnDia.Rechazar)
+                    {
+                        return Result.Failure(
+                            $"Patrón sin 2 días dentro de la ventana: aula={aula.Id}, asig={aa.IdAsignatura}, dias='{aa.DiasPatron}', ventana='{aula.DiasVentana}'");
+                    }
+
+                    if (ventanaAula == null || ventanaAula.Count < AgPatronDiasMinimos.MinimoDias)
+                    {
+                        return Result.Failure($"Aula {aula.Id} no tiene al menos 2 días en su ventana ({aula.DiasVentana}) para completar el patrón.");
+                    }
+
+                    int diaBase = diasDentro.Count == 0 ? ventanaAula[0] : diasDentro[0];
+                    if (!AgPatronDiasMinimos.TryCompletar(diaBase, ventanaAula, out var completos))
+                    {
+                        return Result.Failure($"Ventana del aula {aula.Id} no permite completar a 2 días distintos.");
+                    }
+
+                    string anterior = aa.DiasPatron;
+                    aa.DiasPatron = string.Join(",", completos);
+
+                    LoggerHelper.Warning(
+                        $"[Patron] Completado aula={aula.Id} asig={aa.IdAsignatura}: " +
+                        $"'{anterior}' (efectivos=[{string.Join(",", diasDentro)}]) -> '{aa.DiasPatron}'");
+                }
+            }
+
+            return Result.Success();
+        }
+
+        /// <summary>
+        /// Valida y opcionalmente completa un patrón insuficiente de un día en ag_aula_asignatura (Fase 2575).
+        /// Modo Rechazar: falla si el patrón explícito tiene un solo día.
+        /// Modo Completar: asigna el segundo día más cercano dentro de la ventana y lo persiste en base de datos.
+        /// </summary>
+        public async Task<Result> NormalizarPatronAulaAsignaturaAsync(long idAula, int idAsignatura, AgModoPatronUnDia modo, CancellationToken ct)
+        {
+            try
+            {
+                using (var db = _connectionFactory())
+                {
+                    if (db.State != ConnectionState.Open) db.Open();
+
+                    string sql = @"
+SELECT aa.id_aula AS IdAula, aa.id_asignatura AS IdAsignatura, aa.dias_patron AS DiasPatron,
+       aa.origen_patron AS OrigenPatron, a.dias_ventana AS DiasVentana
+FROM ag_aula_asignatura aa
+INNER JOIN ag_aula a ON a.id = aa.id_aula
+WHERE aa.id_aula = @idAula AND aa.id_asignatura = @idAsignatura;";
+
+                    var fila = await db.QuerySingleOrDefaultAsync(new CommandDefinition(sql, new { idAula, idAsignatura }, cancellationToken: ct));
+                    if (fila == null) return Result.Success();
+
+                    string origenPatronRaw = fila.OrigenPatron as string ?? string.Empty;
+                    if (string.Equals(origenPatronRaw, "AUTOMATICO", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Result.Success();
+                    }
+
+                    string diasPatronRaw = fila.DiasPatron as string ?? string.Empty;
+                    string diasVentanaRaw = fila.DiasVentana as string ?? string.Empty;
+
+                    var ventanaAula = AgDiasVentana.Dias(diasVentanaRaw);
+                    var diasEntrada = AgDiasVentana.Dias(diasPatronRaw);
+
+                    if (diasEntrada.Count > 0)
+                    {
+                        // Fase 2586: Evaluar insuficiencia sobre los días efectivos que caen dentro de la ventana
+                        var diasDentro = diasEntrada
+                            .Where(d => ventanaAula.Contains(d))
+                            .Distinct()
+                            .OrderBy(d => d)
+                            .ToList();
+
+                        if (AgPatronDiasMinimos.EsInsuficiente(diasDentro))
+                        {
+                            if (modo == AgModoPatronUnDia.Rechazar)
+                            {
+                                return Result.Failure(
+                                    $"Patrón sin 2 días dentro de la ventana: aula={idAula}, asig={idAsignatura}, dias='{diasPatronRaw}', ventana='{diasVentanaRaw}'");
+                            }
+
+                            if (ventanaAula == null || ventanaAula.Count < AgPatronDiasMinimos.MinimoDias)
+                            {
+                                return Result.Failure($"Aula {idAula} no tiene al menos 2 días en su ventana ({diasVentanaRaw}) para completar el patrón.");
+                            }
+
+                            int diaBase = diasDentro.Count == 0 ? ventanaAula[0] : diasDentro[0];
+                            if (!AgPatronDiasMinimos.TryCompletar(diaBase, ventanaAula, out var completos))
+                            {
+                                return Result.Failure($"Ventana del aula {idAula} no permite completar a 2 días distintos.");
+                            }
+
+                            string nuevoPatron = string.Join(",", completos);
+
+                            string sqlUpd = @"
+UPDATE ag_aula_asignatura
+SET dias_patron = @nuevoPatron
+WHERE id_aula = @idAula AND id_asignatura = @idAsignatura;";
+
+                            await db.ExecuteAsync(new CommandDefinition(sqlUpd, new { nuevoPatron, idAula, idAsignatura }, cancellationToken: ct));
+
+                            LoggerHelper.Warning(
+                                $"[Patron] Completado aula={idAula} asig={idAsignatura}: " +
+                                $"'{diasPatronRaw}' -> '{nuevoPatron}'");
+
+                            NotifyMarkDirty();
+                        }
+                    }
+
+                    return Result.Success();
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return Result.Failure("Operación cancelada.");
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.Error($"[AgScheduleRepository] Error normalizando patrón para aula {idAula} asig {idAsignatura}", ex);
+                return Result.Failure($"Error normalizando patrón: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Persiste en lote una colección de patrones normalizados en ag_aula_asignatura dentro de una única transacción (Fase 2588).
+        /// </summary>
+        public async Task<Result> NormalizarPatronesAulaAsignaturaBatchAsync(
+            IReadOnlyCollection<(long IdAula, int IdAsignatura, string NuevoPatron)> actualizaciones,
+            CancellationToken ct)
+        {
+            if (actualizaciones == null || actualizaciones.Count == 0) return Result.Success();
+            try
+            {
+                using (var db = _connectionFactory())
+                {
+                    if (db.State != ConnectionState.Open) db.Open();
+                    using (var trans = db.BeginTransaction())
+                    {
+                        const string sqlUpd = @"
+UPDATE ag_aula_asignatura
+SET dias_patron = @NuevoPatron
+WHERE id_aula = @IdAula AND id_asignatura = @IdAsignatura;";
+
+                        foreach (var item in actualizaciones)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            await db.ExecuteAsync(new CommandDefinition(
+                                sqlUpd,
+                                new { item.NuevoPatron, item.IdAula, item.IdAsignatura },
+                                trans,
+                                cancellationToken: ct));
+                        }
+
+                        trans.Commit();
+                        NotifyMarkDirty();
+                        return Result.Success();
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return Result.Failure("Operación cancelada.");
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.Error("[AgScheduleRepository] Error en actualización batch de patrones normalizados", ex);
+                return Result.Failure($"Error persistiendo patrones normalizados: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Elimina transaccionalmente de ag_aula_asignatura las relaciones con patrón inválido cuando existe
+        /// un aula alternativa viable, manteniendo sincronizados catálogo y memoria (Fase 2611).
+        /// </summary>
+        public async Task<Result> DesactivarRelacionesAulaAsignaturaAsync(
+            IReadOnlyCollection<(long IdAula, int IdAsignatura)> relaciones,
+            CancellationToken ct)
+        {
+            if (relaciones == null || relaciones.Count == 0) return Result.Success();
+            try
+            {
+                using (var db = _connectionFactory())
+                {
+                    if (db.State != ConnectionState.Open) db.Open();
+                    using (var trans = db.BeginTransaction())
+                    {
+                        const string sqlDel = @"
+DELETE FROM ag_aula_asignatura
+WHERE id_aula = @IdAula AND id_asignatura = @IdAsignatura;";
+
+                        foreach (var item in relaciones)
+                        {
+                            ct.ThrowIfCancellationRequested();
+                            await db.ExecuteAsync(new CommandDefinition(
+                                sqlDel,
+                                new { item.IdAula, item.IdAsignatura },
+                                trans,
+                                cancellationToken: ct));
+                        }
+
+                        trans.Commit();
+                        NotifyMarkDirty();
+                        return Result.Success();
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return Result.Failure("Operación cancelada.");
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.Error("[AgScheduleRepository] Error desactivando relaciones inválidas en ag_aula_asignatura", ex);
+                return Result.Failure($"Error desactivando relaciones inválidas en catálogo: {ex.Message}");
+            }
+        }
+
         public async Task<Result<IReadOnlyCollection<AgBloqueHorario>>> GetBloquesHorariosAsync(string subunidad, CancellationToken ct)
         {
             try

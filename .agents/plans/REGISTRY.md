@@ -24,8 +24,8 @@ Este archivo es la **fuente única de la numeración global** de revisiones (`.c
 
 | Contador | Último asignado | Siguiente | Actualizado |
 |---|---|---|---|
-| `ronda` | 590 | 591 | 2026-11-29 |
-| `fase` | 2572 | 2573 | 2026-11-29 |
+| `ronda` | 599 | 600 | 2026-11-30 |
+| `fase` | 2614 | 2615 | 2026-11-30 |
 
 Sembrado el 2026-10-29 leyendo `implementation_plan.md` y `walkthrough.md` (`Ronda {n}` → máx. 258; `Fase {n}` → máx. 1419). Los artefactos anteriores a esa fecha no son auditables retroactivamente: no se reasignan.
 
@@ -296,6 +296,15 @@ Sembrado el 2026-10-29 leyendo `implementation_plan.md` y `walkthrough.md` (`Ron
 | R-259 | 2026-11-29 | `(revisión e implementación Ronda 588 — Fases 2566–2568: ventana acotada y bloqueo focalizado de lunes en test de tope, aserción de presupuesto de intentos y gate)` | `Wave 588` → `Ronda 588` | `T1..T3` → `Fase 2566–2568` | closed | escisión F2563_F2565 (sin build/tests por restricción Paso 6) | uncommitted |
 | R-260 | 2026-11-29 | `(revisión e implementación Ronda 589 — Fases 2569–2571: acotamiento estricto de ventana 3-10 mayo y bloqueo exhaustivo de lunes, reorden de aserciones en rebalanceo y gate)` | `Wave 589` → `Ronda 589` | `T1..T3` → `Fase 2569–2571` | closed | escisión F2566_F2568 (sin build/tests por restricción Paso 6) | uncommitted |
 | R-261 | 2026-11-29 | `(revisión Ronda 590 — Fase 2572: aserción final de HARD retirada por W1 residual en ventana acotada)` | `Wave 590` → `Ronda 590` | `T1` → `Fase 2572` | closed | escisión F2569_F2571 (sin build/tests por restricción Paso 6) | uncommitted |
+| R-262 | 2026-11-30 | `(revisión e implementación Ronda 591 — Fases 2573–2578: patrón mínimo de dos días en entrada/catálogo, AgPatronDiasMinimos, rechazo en preflight D14, normalización AgScheduleRepository, migración V85 y tests)` | `Wave 591` → `Ronda 591` | `T1..T6` → `Fase 2573–2578` | closed | sin escisión (bajo umbral) (sin build/tests por restricción Paso 6) | uncommitted |
+| R-263 | 2026-11-30 | `(revisión e implementación Ronda 592 — Fases 2579–2583: validación de entrada cruda en D14 preflight, llamadas a normalización en carga de contexto, intersección de ventana en Completar y migración V85 acotada a no-automáticos)` | `Wave 592` → `Ronda 592` | `T1..T5` → `Fase 2579–2583` | closed | sin escisión (bajo umbral) (sin build/tests por restricción Paso 6) | uncommitted |
+| R-264 | 2026-11-30 | `(revisión e implementación Ronda 593 — Fases 2584–2589: respeto a política Rechazar por defecto, días efectivos en D14 preflight y repositorio, migración V85 para patrones híbridos, batch update y propagación de fallos)` | `Wave 593` → `Ronda 593` | `T1..T6` → `Fase 2584–2589` | closed | sin escisión (bajo umbral) (sin build/tests por restricción Paso 6) | uncommitted |
+| R-265 | 2026-11-30 | `(revisión e implementación Ronda 594 — Fases 2590–2593: activación ModoPatronUnDia Completar, TryCompletar para ventanas insuficientes, guardia final en AgFabricaIndividuos y tests)` | `Wave 594` → `Ronda 594` | `T1..T4` → `Fase 2590–2593` | closed | sin escisión (bajo umbral) (sin build/tests por restricción Paso 6) | uncommitted |
+| R-266 | 2026-11-30 | `(revisión e implementación Ronda 595 — Fases 2594–2598: Completar sin excepción ante ventana insuficiente, invalidación de sesiones fechadas al expandir patrón, atomicidad con Result.Failure ante fallo batch y visibilidad explícita en trazas)` | `Wave 595` → `Ronda 595` | `T1..T5` → `Fase 2594–2598` | closed | sin escisión (bajo umbral) (sin build/tests por restricción Paso 6) | uncommitted |
+| R-267 | 2026-11-30 | `(revisión e implementación Ronda 596 — Fases 2599–2602: evaluación de aulas alternativas por asignatura en D14 preflight, filtrado por asignaturas demandadas y normalización contextualizada)` | `Wave 596` → `Ronda 596` | `T1..T4` → `Fase 2599–2602` | closed | sin escisión (bajo umbral) (sin build/tests por restricción Paso 6) | uncommitted |
+| R-268 | 2026-11-30 | `(revisión e implementación Ronda 597 — Fases 2603–2606: evaluación de días efectivos en alternativas automáticas, no abortar carga si existe aula viable y reindexación tras batch)` | `Wave 597` → `Ronda 597` | `T1..T4` → `Fase 2603–2606` | closed | sin escisión (bajo umbral) (sin build/tests por restricción Paso 6) | uncommitted |
+| R-269 | 2026-11-30 | `(revisión e implementación Ronda 598 — Fases 2607–2610: exclusión de relaciones inválidas de 1 día con alternativa en D14, fallo ante Res.IsSuccess sin 2 días efectivos y aserciones de regresión dual)` | `Wave 598` → `Ronda 598` | `T1..T4` → `Fase 2607–2610` | closed | sin escisión (bajo umbral) (sin build/tests por restricción Paso 6) | uncommitted |
+| R-270 | 2026-11-30 | `(revisión e implementación Ronda 599 — Fases 2611–2614: preflight puro sin mutación en memoria + DesactivarRelacionesAulaAsignaturaAsync transaccional, separación estricta de AUTOMATICO y tests de persistencia)` | `Wave 599` → `Ronda 599` | `T1..T4` → `Fase 2611–2614` | closed | sin escisión (bajo umbral) (sin build/tests por restricción Paso 6) | uncommitted |
 
 
 

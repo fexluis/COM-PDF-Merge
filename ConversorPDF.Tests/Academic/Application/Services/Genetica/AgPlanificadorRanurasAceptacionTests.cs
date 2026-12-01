@@ -583,7 +583,8 @@ namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
             var ctx = CrearContexto(new int[] { 32, 48, 48 });
             ctx.AulaAsignaturas[0].DiasPatron = "1,2";
             ctx.AulaAsignaturas[1].DiasPatron = "3,4";
-            ctx.AulaAsignaturas[2].DiasPatron = "5";
+            // Fase 2592 / Fase 2595: Patrón mínimo de 2 días efectivos para fidelidad Plan -> Fábrica -> Staging
+            ctx.AulaAsignaturas[2].DiasPatron = "4,5";
             foreach (var aa in ctx.AulaAsignaturas) { aa.OrigenPatron = "LEGADO"; }
             ctx.ConstruirIndices();
             var planificador = new AgPlanificadorOleadas();

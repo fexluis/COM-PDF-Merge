@@ -111,6 +111,9 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
         private List<AgArbol> _perfilesArbol = new List<AgArbol>();
         private List<AgVacanteGridDto> _todasLasVacantes = new List<AgVacanteGridDto>();
 
+        /// <summary>Modo de resolución ante patrones insuficientes de horario (Fase 2584 / Fase 2590 / Fase 2597). Por defecto Completar; configurable a Rechazar para auditar catálogo antes de normalizar.</summary>
+        public AgModoPatronUnDia ModoPatronUnDia { get; set; } = AgModoPatronUnDia.Completar;
+
         /// <summary>Compone servicios con la fábrica académica existente y un lector canónico opcional para pruebas.</summary>
         public AgFormGeneradorHorarios(Func<IDbConnection> connectionFactory, IAgPlanAprobadoRepository planAprobadoRepository = null,
             AcademicDbSession sesionRatificacion = null, EncryptedSQLiteContext vaultRatificacion = null, IPeriodoCrudService periodoCrudService = null)
@@ -1377,6 +1380,134 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                         new CommandDefinition(sqlAulaAsig, new { ids = idsAulas }, cancellationToken: ct))).ToList();
                     traza.Sql("ag_aula_asignatura", sqlAulaAsig, new { ids = idsAulas });
                     traza.Conteo("AulaAsignaturas(Alcance)", ctx.AulaAsignaturas.Count);
+
+                    // Fase 2580 / Fase 2584 / Fase 2588 / Fase 2596 / Fase 2597 / Fase 2611 / Fase 2612:
+                    // Normalizar patrones explícitos respetando política, separar AUTOMATICO y sincronizar catálogo/memoria transaccionalmente
+                    if (ctx.Aulas != null && ctx.Aulas.Count > 0)
+                    {
+                        var modo = ModoPatronUnDia;
+                        traza.Dato("ModoPatronUnDia", modo.ToString());
+                        var aulasDict = ctx.Aulas.ToDictionary(a => a.Id);
+                        var fallosNormalizacion = new List<string>();
+                        var actualizacionesLote = new List<(long IdAula, int IdAsignatura, string NuevoPatron)>();
+                        var relacionesADesactivar = new List<(long IdAula, int IdAsignatura)>();
+                        // Fase 2601 / Fase 2604: Normalizar agrupando por asignatura demandada para permitir alternativas viables
+                        var idsDemanda = ctx.Asignaturas != null
+                            ? new HashSet<int>(ctx.Asignaturas.Select(a => a.Id))
+                            : new HashSet<int>();
+
+                        var grupos = ctx.AulaAsignaturas
+                            .Where(aa => (idsDemanda.Count == 0 || idsDemanda.Contains(aa.IdAsignatura)) && aulasDict.ContainsKey(aa.IdAula))
+                            .GroupBy(aa => aa.IdAsignatura);
+
+                        foreach (var grupo in grupos)
+                        {
+                            var resultados = grupo
+                                .Select(aa =>
+                                {
+                                    var aulaRel = aulasDict[aa.IdAula];
+                                    // Fase 2612: Separar registros AUTOMATICO (el motor deriva su patrón; no modificar ni persistir)
+                                    if (string.Equals(aa.OrigenPatron, "AUTOMATICO", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        var diasAuto = AgPlanificadorPatronSemanal.DiasKDe(aa, aulaRel, 0);
+                                        bool autoValida = !AgPatronDiasMinimos.EsInsuficiente(diasAuto);
+                                        return new { Aa = aa, Aula = aulaRel, Res = Result.Success(), Valida = autoValida };
+                                    }
+
+                                    string patronPrevio = aa.DiasPatron;
+                                    var resNorm = AgScheduleRepository.NormalizarPatronEntrada(aulaRel, aa, modo);
+
+                                    if (resNorm.IsSuccess && modo == AgModoPatronUnDia.Completar &&
+                                        !string.Equals(patronPrevio, aa.DiasPatron, StringComparison.Ordinal))
+                                    {
+                                        actualizacionesLote.Add((aa.IdAula, aa.IdAsignatura, aa.DiasPatron));
+                                    }
+
+                                    // Fase 2608: Evaluar validez efectiva de patrones explícitos o vacíos vía DiasKDe
+                                    var ventana = AgDiasVentana.Dias(aulaRel.DiasVentana);
+                                    var diasRaw = AgDiasVentana.Dias(aa.DiasPatron);
+                                    var efectivos = diasRaw.Count > 0
+                                        ? (ventana.Count > 0 ? diasRaw.Where(d => ventana.Contains(d)) : diasRaw).Distinct().ToList()
+                                        : AgPlanificadorPatronSemanal.DiasKDe(aa, aulaRel, 0).ToList();
+                                    bool esValida = resNorm.IsSuccess && !AgPatronDiasMinimos.EsInsuficiente(efectivos);
+
+                                    return new { Aa = aa, Aula = aulaRel, Res = resNorm, Valida = esValida };
+                                })
+                                .ToList();
+
+                            bool hayValida = resultados.Any(x => x.Valida);
+
+                            if (!hayValida)
+                            {
+                                // Fase 2608: Registrar también relaciones con Res.IsSuccess pero sin 2 días efectivos válidos
+                                fallosNormalizacion.AddRange(resultados
+                                    .Where(x => !x.Valida)
+                                    .Select(x => x.Res.IsFailure
+                                        ? $"[Aula {x.Aa.IdAula}, Asig {x.Aa.IdAsignatura}]: {x.Res.Error}"
+                                        : $"[Aula {x.Aa.IdAula}, Asig {x.Aa.IdAsignatura}]: patrón='{x.Aa.DiasPatron}' sin 2 días efectivos dentro de la ventana '{x.Aula.DiasVentana}'."));
+                            }
+                            else
+                            {
+                                // Fase 2611: Desactivar transaccionalmente las relaciones inválidas (<2 días) cuando existe aula viable
+                                foreach (var inv in resultados.Where(x => !x.Valida))
+                                {
+                                    relacionesADesactivar.Add((inv.Aa.IdAula, inv.Aa.IdAsignatura));
+                                }
+                            }
+                        }
+
+                        if (fallosNormalizacion.Count > 0)
+                        {
+                            string detalleFallos = string.Join("\n", fallosNormalizacion.Take(10));
+                            if (fallosNormalizacion.Count > 10) detalleFallos += $"\n... y {fallosNormalizacion.Count - 10} más.";
+                            LoggerHelper.Error($"[Patron] Fallos de patrón insuficiente en catálogo:\n{detalleFallos}", null);
+                            return Result.Failure<AgContexto>($"Patrones de horario insuficientes detectados:\n{detalleFallos}");
+                        }
+
+                        bool catalogoModificado = false;
+                        if (actualizacionesLote.Count > 0)
+                        {
+                            // Fase 2597: Visibilidad explícita de política y conteo en trazas y logs
+                            traza.Conteo("PatronesCorregidos", actualizacionesLote.Count);
+                            LoggerHelper.Info($"[Patron] Modo: {modo} | Patrones corregidos: {actualizacionesLote.Count}");
+
+                            // Fase 2596: Atomicidad catálogo/memoria - si el lote falla, abortar con Result.Failure
+                            var resBatch = await _scheduleRepository.NormalizarPatronesAulaAsignaturaBatchAsync(actualizacionesLote, ct);
+                            if (resBatch.IsFailure)
+                            {
+                                LoggerHelper.Error($"[Patron] No se pudo persistir el lote de normalizaciones: {resBatch.Error}", null);
+                                return Result.Failure<AgContexto>($"No se pudo persistir la normalización de patrones en catálogo: {resBatch.Error}");
+                            }
+                            catalogoModificado = true;
+                        }
+
+                        if (relacionesADesactivar.Count > 0)
+                        {
+                            // Fase 2611: Desactivar relaciones inválidas en catálogo transaccionalmente antes de excluirlas de memoria
+                            traza.Conteo("RelacionesInvalidasDesactivadas", relacionesADesactivar.Count);
+                            LoggerHelper.Info($"[Patron] Desactivando {relacionesADesactivar.Count} relación(es) de un día con alternativa viable en catálogo.");
+
+                            var resDesact = await _scheduleRepository.DesactivarRelacionesAulaAsignaturaAsync(relacionesADesactivar, ct);
+                            if (resDesact.IsFailure)
+                            {
+                                LoggerHelper.Error($"[Patron] No se pudieron desactivar las relaciones inválidas en catálogo: {resDesact.Error}", null);
+                                return Result.Failure<AgContexto>($"No se pudieron desactivar relaciones inválidas en catálogo: {resDesact.Error}");
+                            }
+
+                            var setDesact = new HashSet<(long IdAula, int IdAsignatura)>(relacionesADesactivar);
+                            ctx.AulaAsignaturas = ctx.AulaAsignaturas
+                                .Where(aa => !setDesact.Contains((aa.IdAula, aa.IdAsignatura)))
+                                .ToList();
+                            catalogoModificado = true;
+                        }
+
+                        if (catalogoModificado)
+                        {
+                            // Fase 2605: Reconstruir índices del contexto para reflejar catálogo actualizado
+                            ctx.ConstruirIndices();
+                            ctx.InvalidarIndiceBloques();
+                        }
+                    }
 
                     // Fase 516: Log oportuno de asignaturas por aula tras su carga efectiva
                     LoggerHelper.Info($"[Cohortes] asigsPorAula=[{string.Join(" ; ", ctx.Aulas.Select(a => $"{a.Id}:{a.AulaRef}:{ctx.AulaAsignaturas.Count(x => x.IdAula == a.Id)}"))}] totalAulaAsig={ctx.AulaAsignaturas.Count}");
@@ -7529,6 +7660,11 @@ ON CONFLICT(id_aula, id_asignatura) DO UPDATE SET
                                             int tamBanda = (int)Math.Ceiling(nDias / (double)bandasSiembra);
                                             int desde = bandaIdx * tamBanda;
                                             var diasBanda = ventanaDias.Skip(desde).Take(Math.Min(tamBanda, nDias - desde)).ToList();
+                                            // Fase 2575: Prevenir siembra de singleton asegurando un mínimo de dos días
+                                            if (AgPatronDiasMinimos.EsInsuficiente(diasBanda) && ventanaDias.Count >= AgPatronDiasMinimos.MinimoDias)
+                                            {
+                                                diasBanda = AgPatronDiasMinimos.Normalizar(diasBanda, ventanaDias, completar: true).ToList();
+                                            }
                                             // Fase 1232: habilitado tras Fase 1226
                                             const bool USAR_BANDAS_DIAS = true;
                                             diasPatron = USAR_BANDAS_DIAS

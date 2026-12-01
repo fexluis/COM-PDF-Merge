@@ -216,6 +216,120 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                 }
             }
 
+            // Fase 2574 / Fase 2579 / Fase 2585 / Fase 2599 / Fase 2600 / Fase 2603 / Fase 2611:
+            // Bloquear patrón con menos de 2 días efectivos en preflight (D14_PATRON_UN_DIA) por asignatura demandada.
+            // Validación pura sin efectos secundarios: si existe aula alternativa viable (>=2 días efectivos), no bloquea
+            // ni muta contexto.AulaAsignaturas en memoria; reporta las relaciones inválidas en informe.RelacionesPatronUnDiaInvalidas
+            // y agrega advertencia explícita para su desactivación transaccional en la capa de entrada.
+            if (contexto.AulaAsignaturas != null && contexto.Asignaturas != null)
+            {
+                AgAula ResolverAulaD14(int idAula)
+                {
+                    if (contexto.AulasPorId != null && contexto.AulasPorId.TryGetValue(idAula, out var au))
+                    {
+                        return au;
+                    }
+                    return contexto.Aulas?.FirstOrDefault(a => a.Id == idAula);
+                }
+
+                var asignaturasDemandadas = new HashSet<int>(contexto.Asignaturas.Select(a => a.Id));
+                var relacionesInvalidasReportadas = new HashSet<(int IdAula, int IdAsignatura)>();
+
+                var gruposPorAsig = contexto.AulaAsignaturas
+                    .Where(x => asignaturasDemandadas.Contains(x.IdAsignatura))
+                    .GroupBy(x => x.IdAsignatura);
+
+                foreach (var grupo in gruposPorAsig)
+                {
+                    // Fase 2603: Evaluar que las relaciones automáticas realmente generen >= 2 días efectivos
+                    var automaticas = grupo
+                        .Where(x => string.Equals(x.OrigenPatron, "AUTOMATICO", StringComparison.OrdinalIgnoreCase))
+                        .Select(cfg =>
+                        {
+                            var aulaCfg = ResolverAulaD14(cfg.IdAula);
+                            var dias = AgPlanificadorPatronSemanal.DiasKDe(cfg, aulaCfg, 0);
+                            return new
+                            {
+                                Cfg = cfg,
+                                Valida = !AgPatronDiasMinimos.EsInsuficiente(dias)
+                            };
+                        })
+                        .ToList();
+
+                    var explicitas = grupo
+                        .Where(x => !string.Equals(x.OrigenPatron, "AUTOMATICO", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+
+                    if (explicitas.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    var evaluadas = explicitas
+                        .Select(cfg =>
+                        {
+                            var aulaCfg = ResolverAulaD14(cfg.IdAula);
+                            var ventanaCfg = AgDiasVentana.Dias(aulaCfg?.DiasVentana);
+                            var diasRaw = AgDiasVentana.Dias(cfg.DiasPatron);
+                            var diasEfectivos = (ventanaCfg.Count > 0
+                                ? diasRaw.Where(d => ventanaCfg.Contains(d))
+                                : diasRaw)
+                                .Distinct()
+                                .ToList();
+
+                            bool rawValido = diasRaw.Count == 0 || !AgPatronDiasMinimos.EsInsuficiente(diasEfectivos);
+                            var diasCfg = AgPlanificadorPatronSemanal.DiasKDe(cfg, aulaCfg, 0);
+                            bool diasKValido = !AgPatronDiasMinimos.EsInsuficiente(diasCfg);
+
+                            return new
+                            {
+                                Cfg = cfg,
+                                Aula = aulaCfg,
+                                Ventana = ventanaCfg,
+                                DiasEfectivos = diasEfectivos,
+                                Valida = rawValido && diasKValido
+                            };
+                        })
+                        .ToList();
+
+                    bool hayAlternativaValida = automaticas.Any(a => a.Valida) || evaluadas.Any(x => x.Valida);
+
+                    if (!hayAlternativaValida)
+                    {
+                        foreach (var x in evaluadas.Where(e => !e.Valida))
+                        {
+                            informe.AgregarBloqueo(
+                                $"[D14_PATRON_UN_DIA] Aula {x.Cfg.IdAula}, asig {x.Cfg.IdAsignatura}: " +
+                                $"entrada='{x.Cfg.DiasPatron}', efectivos=[{string.Join(",", x.DiasEfectivos)}], " +
+                                $"ventana=[{string.Join(",", x.Ventana)}]. Se requieren al menos 2 días distintos dentro de la ventana y no hay aula alternativa válida.");
+                        }
+                        continue;
+                    }
+
+                    // Fase 2611: Reportar relaciones inválidas (<2 días efectivos) sin mutar el contexto en memoria
+                    foreach (var x in evaluadas.Where(e => !e.Valida))
+                    {
+                        if (relacionesInvalidasReportadas.Add((x.Cfg.IdAula, x.Cfg.IdAsignatura)))
+                        {
+                            informe.RelacionesPatronUnDiaInvalidas.Add((x.Cfg.IdAula, x.Cfg.IdAsignatura));
+                            informe.AgregarAdvertencia(
+                                $"[D14_PATRON_UN_DIA_ALTERNATIVA] Aula {x.Cfg.IdAula}, asig {x.Cfg.IdAsignatura}: " +
+                                $"entrada='{x.Cfg.DiasPatron}' sin 2 días efectivos; existe otra aula viable. Requiere desactivación o normalización en catálogo.");
+                        }
+                    }
+                    foreach (var a in automaticas.Where(x => !x.Valida))
+                    {
+                        if (relacionesInvalidasReportadas.Add((a.Cfg.IdAula, a.Cfg.IdAsignatura)))
+                        {
+                            informe.RelacionesPatronUnDiaInvalidas.Add((a.Cfg.IdAula, a.Cfg.IdAsignatura));
+                            informe.AgregarAdvertencia(
+                                $"[D14_PATRON_UN_DIA_ALTERNATIVA] Aula {a.Cfg.IdAula}, asig {a.Cfg.IdAsignatura}: " +
+                                $"patrón automático con ventana insuficiente (<2 días); existe otra aula viable.");
+                        }
+                    }
+                }
+            }
+
             // Fase 1059 (I5): Validar factibilidad aritmética de carriles y oleadas por aula/cohorte
             if (contexto.Aulas != null && contexto.AulaAsignaturas != null && contexto.AulaAsignaturas.Count > 0)
             {

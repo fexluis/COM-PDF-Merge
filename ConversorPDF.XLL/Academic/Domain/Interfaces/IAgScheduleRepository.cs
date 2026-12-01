@@ -18,6 +18,9 @@ namespace ConversorPDF.XLL.Academic.Domain.Interfaces
         Task<Result<AgAula>> GetAulaByIdAsync(long idAula, CancellationToken ct);
         Task<Result<long>> InsertAulaAsync(AgAula aula, CancellationToken ct);
         Task<Result> InsertAulaAsignaturasAsync(long idAula, IEnumerable<int> idAsignaturas, CancellationToken ct);
+        Task<Result> NormalizarPatronAulaAsignaturaAsync(long idAula, int idAsignatura, AgModoPatronUnDia modo, CancellationToken ct);
+        Task<Result> NormalizarPatronesAulaAsignaturaBatchAsync(IReadOnlyCollection<(long IdAula, int IdAsignatura, string NuevoPatron)> actualizaciones, CancellationToken ct);
+        Task<Result> DesactivarRelacionesAulaAsignaturaAsync(IReadOnlyCollection<(long IdAula, int IdAsignatura)> relaciones, CancellationToken ct);
         Task<Result<IReadOnlyCollection<AgBloqueHorario>>> GetBloquesHorariosAsync(string subunidad, CancellationToken ct);
         Task<Result<long>> InsertCorridaAsync(AgCorrida corrida, CancellationToken ct);
         Task<Result> UpdateCorridaAsync(AgCorrida corrida, CancellationToken ct);

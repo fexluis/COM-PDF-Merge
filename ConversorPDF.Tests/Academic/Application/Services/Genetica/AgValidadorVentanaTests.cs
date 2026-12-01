@@ -150,10 +150,14 @@ namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
             // Act
             var result = _sut.ValidarFactibilidad(contexto);
 
-            // Assert: no debe bloquearse falsamente porque el aula 2 posee capacidad suficiente
+            // Assert: no debe bloquearse falsamente porque el aula 2 posee capacidad suficiente;
+            // validación pura sin mutar contexto en memoria, reportando la relación inválida en el informe (Fase 2611 / Fase 2613)
             result.IsSuccess.Should().BeTrue();
             result.Value.EsFactible.Should().BeTrue();
             result.Value.Bloqueos.Should().BeEmpty();
+            contexto.AulaAsignaturas.Should().HaveCount(2);
+            result.Value.RelacionesPatronUnDiaInvalidas.Should().ContainSingle(r => r.IdAula == 1 && r.IdAsignatura == 10);
+            result.Value.Advertencias.Should().Contain(a => a.Contains("D14_PATRON_UN_DIA_ALTERNATIVA"));
         }
 
         [Fact]
@@ -1136,6 +1140,300 @@ namespace ConversorPDF.Tests.Academic.Application.Services.Genetica
             // Assert
             resValidador.IsSuccess.Should().BeTrue();
             resValidador.Value.BloqueosCriticos.Should().NotContain(b => b.Contains("I5_DIA_SATURADO"));
+        }
+
+        private static AgContexto CrearContextoBase()
+        {
+            var contexto = new AgContexto
+            {
+                Ventana = VentanaSemestre.Crear(1, "2026-1", new DateTime(2026, 2, 1), new DateTime(2026, 6, 30), AgOrigenVentana.Presencial).Value
+            };
+            contexto.Docentes.Add(new Tercero { Id = 1, Nombre = "Docente Base", Activo = 1 });
+            return contexto;
+        }
+
+        [Fact]
+        public void ValidarFactibilidad_WhenPatronExplicitUnSoloDiaEnLunVie_ShouldBloquearD14PatronUnDia()
+        {
+            // Arrange (Fase 2577: Caso 1)
+            var contexto = CrearContextoBase();
+            var aula = new AgAula
+            {
+                Id = 20,
+                AulaRef = "Aula-LunVie",
+                DiasVentana = "1,2,3,4,5",
+                Jornada = "NOCHE",
+                HorasDia = 4
+            };
+            contexto.Aulas.Add(aula);
+            for (int d = 1; d <= 5; d++)
+            {
+                contexto.Bloques.Add(new AgBloqueHorario
+                {
+                    Id = d,
+                    DiaSemanaNumero = d,
+                    Franja = "NOCHE",
+                    DuracionHoras = 4,
+                    Activo = 1
+                });
+            }
+            contexto.Asignaturas.Add(new Asignatura { Id = 201, Nombre = "Materia Viernes", Horas = 32 });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 20,
+                IdAsignatura = 201,
+                HorasObjetivo = 32,
+                DiasPatron = "5",
+                OrigenPatron = "LEGADO"
+            });
+            contexto.ConstruirIndices();
+
+            // Act
+            var res = _sut.ValidarFactibilidad(contexto);
+
+            // Assert
+            res.IsSuccess.Should().BeTrue();
+            res.Value.BloqueosCriticos.Should().Contain(b => b.Contains("D14_PATRON_UN_DIA"));
+        }
+
+        [Fact]
+        public void ValidarFactibilidad_WhenPatronExplicitUnSoloDiaEnVieDom_ShouldBloquearD14PatronUnDia()
+        {
+            // Arrange (Fase 2577: Caso 2)
+            var contexto = CrearContextoBase();
+            var aula = new AgAula
+            {
+                Id = 30,
+                AulaRef = "Aula-VieDom",
+                DiasVentana = "5,6,7",
+                Jornada = "NOCHE",
+                HorasDia = 4
+            };
+            contexto.Aulas.Add(aula);
+            for (int d = 5; d <= 7; d++)
+            {
+                contexto.Bloques.Add(new AgBloqueHorario
+                {
+                    Id = d,
+                    DiaSemanaNumero = d,
+                    Franja = "NOCHE",
+                    DuracionHoras = 4,
+                    Activo = 1
+                });
+            }
+            contexto.Asignaturas.Add(new Asignatura { Id = 301, Nombre = "Materia Domingo", Horas = 32 });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 30,
+                IdAsignatura = 301,
+                HorasObjetivo = 32,
+                DiasPatron = "7",
+                OrigenPatron = "MANUAL"
+            });
+            contexto.ConstruirIndices();
+
+            // Act
+            var res = _sut.ValidarFactibilidad(contexto);
+
+            // Assert
+            res.IsSuccess.Should().BeTrue();
+            res.Value.BloqueosCriticos.Should().Contain(b => b.Contains("D14_PATRON_UN_DIA"));
+        }
+
+        [Fact]
+        public void ValidarFactibilidad_WhenPatronAutomaticoVacio_ShouldNoBloquearD14PatronUnDia()
+        {
+            // Arrange (Fase 2577: Caso 4)
+            var contexto = CrearContextoBase();
+            var aula = new AgAula
+            {
+                Id = 40,
+                AulaRef = "Aula-Auto",
+                DiasVentana = "5,6,7",
+                Jornada = "NOCHE",
+                HorasDia = 4
+            };
+            contexto.Aulas.Add(aula);
+            for (int d = 5; d <= 7; d++)
+            {
+                contexto.Bloques.Add(new AgBloqueHorario
+                {
+                    Id = d,
+                    DiaSemanaNumero = d,
+                    Franja = "NOCHE",
+                    DuracionHoras = 4,
+                    Activo = 1
+                });
+            }
+            contexto.Asignaturas.Add(new Asignatura { Id = 401, Nombre = "Materia Auto", Horas = 32 });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 40,
+                IdAsignatura = 401,
+                HorasObjetivo = 32,
+                DiasPatron = "",
+                OrigenPatron = "AUTOMATICO"
+            });
+            contexto.ConstruirIndices();
+
+            // Act
+            var res = _sut.ValidarFactibilidad(contexto);
+
+            // Assert
+            res.IsSuccess.Should().BeTrue();
+            res.Value.BloqueosCriticos.Should().NotContain(b => b.Contains("D14_PATRON_UN_DIA"));
+        }
+
+        [Fact]
+        public void ValidarFactibilidad_WhenPatronTieneDosDiasPeroSoloUnoEnVentana_ShouldBloquearD14PatronUnDia()
+        {
+            // Arrange (Fase 2585: Patrón 1,6 en ventana 5,6,7 solo tiene el 6 en ventana)
+            var contexto = CrearContextoBase();
+            var aula = new AgAula
+            {
+                Id = 50,
+                AulaRef = "Aula-VieDom-Hibrida",
+                DiasVentana = "5,6,7",
+                Jornada = "NOCHE",
+                HorasDia = 4
+            };
+            contexto.Aulas.Add(aula);
+            for (int d = 5; d <= 7; d++)
+            {
+                contexto.Bloques.Add(new AgBloqueHorario
+                {
+                    Id = d,
+                    DiaSemanaNumero = d,
+                    Franja = "NOCHE",
+                    DuracionHoras = 4,
+                    Activo = 1
+                });
+            }
+            contexto.Asignaturas.Add(new Asignatura { Id = 501, Nombre = "Materia Lunes-Sabado", Horas = 32 });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 50,
+                IdAsignatura = 501,
+                HorasObjetivo = 32,
+                DiasPatron = "1,6",
+                OrigenPatron = "MANUAL"
+            });
+            contexto.ConstruirIndices();
+
+            // Act
+            var res = _sut.ValidarFactibilidad(contexto);
+
+            // Assert
+            res.IsSuccess.Should().BeTrue();
+            res.Value.BloqueosCriticos.Should().Contain(b => b.Contains("D14_PATRON_UN_DIA"));
+        }
+
+        [Fact]
+        public void ValidarFactibilidad_WhenAsignaturaTieneAulaInviableYViable_ShouldNoBloquearD14()
+        {
+            // Arrange (Fase 2599: aaInviable con 1 día y aaViable con 2 días para la misma asignatura)
+            var contexto = CrearContextoBase();
+            var aulaInviable = new AgAula { Id = 61, AulaRef = "Aula-Inv", DiasVentana = "5,6,7", Jornada = "NOCHE", HorasDia = 4 };
+            var aulaViable = new AgAula { Id = 62, AulaRef = "Aula-Via", DiasVentana = "5,6,7", Jornada = "NOCHE", HorasDia = 4 };
+            contexto.Aulas.Add(aulaInviable);
+            contexto.Aulas.Add(aulaViable);
+            for (int d = 5; d <= 7; d++)
+            {
+                contexto.Bloques.Add(new AgBloqueHorario { Id = d, DiaSemanaNumero = d, Franja = "NOCHE", DuracionHoras = 4, Activo = 1 });
+            }
+            contexto.Asignaturas.Add(new Asignatura { Id = 601, Nombre = "Materia Alternativa", Horas = 32 });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 61,
+                IdAsignatura = 601,
+                DiasPatron = "6", // 1 día (inviable)
+                OrigenPatron = "MANUAL"
+            });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 62,
+                IdAsignatura = 601,
+                DiasPatron = "5,6", // 2 días (viable)
+                OrigenPatron = "MANUAL"
+            });
+            contexto.ConstruirIndices();
+
+            // Act
+            var res = _sut.ValidarFactibilidad(contexto);
+
+            // Assert: no debe bloquearse por D14 porque existe aula alternativa válida;
+            // preflight puro reporta la relación inválida sin mutar contexto en memoria (Fase 2611 / Fase 2613)
+            res.IsSuccess.Should().BeTrue();
+            res.Value.BloqueosCriticos.Should().NotContain(b => b.Contains("D14_PATRON_UN_DIA"));
+            contexto.AulaAsignaturas.Should().HaveCount(2);
+            res.Value.RelacionesPatronUnDiaInvalidas.Should().ContainSingle(r => r.IdAula == 61 && r.IdAsignatura == 601);
+        }
+
+        [Fact]
+        public void ValidarFactibilidad_WhenAulaAsignaturaHuerfanaSinDemanda_ShouldNoBloquearD14()
+        {
+            // Arrange (Fase 2600: AulaAsignatura con 1 día para asignatura 999 no demandada en Asignaturas)
+            var contexto = CrearContextoBase();
+            var aula = new AgAula { Id = 71, AulaRef = "Aula-71", DiasVentana = "5,6,7", Jornada = "NOCHE", HorasDia = 4 };
+            contexto.Aulas.Add(aula);
+            for (int d = 5; d <= 7; d++)
+            {
+                contexto.Bloques.Add(new AgBloqueHorario { Id = d, DiaSemanaNumero = d, Franja = "NOCHE", DuracionHoras = 4, Activo = 1 });
+            }
+            contexto.Asignaturas.Add(new Asignatura { Id = 701, Nombre = "Materia Demandada", Horas = 32 });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 71,
+                IdAsignatura = 999, // Huérfana / no demandada
+                DiasPatron = "6",
+                OrigenPatron = "MANUAL"
+            });
+            contexto.ConstruirIndices();
+
+            // Act
+            var res = _sut.ValidarFactibilidad(contexto);
+
+            // Assert: la relación huérfana no debe generar bloqueo D14
+            res.IsSuccess.Should().BeTrue();
+            res.Value.BloqueosCriticos.Should().NotContain(b => b.Contains("D14_PATRON_UN_DIA"));
+        }
+
+        [Fact]
+        public void ValidarFactibilidad_WhenAutomaticaInsuficienteYExplicitaInsuficiente_ShouldBloquearD14()
+        {
+            // Arrange (Fase 2603: automática en aula con ventana de 1 día no salva a explícita de 1 día)
+            var contexto = CrearContextoBase();
+            var aulaAutoUnDia = new AgAula { Id = 81, AulaRef = "Aula-Auto1", DiasVentana = "5", Jornada = "NOCHE", HorasDia = 4 };
+            var aulaExpUnDia = new AgAula { Id = 82, AulaRef = "Aula-Exp1", DiasVentana = "5,6,7", Jornada = "NOCHE", HorasDia = 4 };
+            contexto.Aulas.Add(aulaAutoUnDia);
+            contexto.Aulas.Add(aulaExpUnDia);
+            contexto.Bloques.Add(new AgBloqueHorario { Id = 5, DiaSemanaNumero = 5, Franja = "NOCHE", DuracionHoras = 4, Activo = 1 });
+            contexto.Bloques.Add(new AgBloqueHorario { Id = 6, DiaSemanaNumero = 6, Franja = "NOCHE", DuracionHoras = 4, Activo = 1 });
+            contexto.Bloques.Add(new AgBloqueHorario { Id = 7, DiaSemanaNumero = 7, Franja = "NOCHE", DuracionHoras = 4, Activo = 1 });
+
+            contexto.Asignaturas.Add(new Asignatura { Id = 801, Nombre = "Materia Sin Alternativa", Horas = 32 });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 81,
+                IdAsignatura = 801,
+                DiasPatron = null,
+                OrigenPatron = "AUTOMATICO"
+            });
+            contexto.AulaAsignaturas.Add(new AgAulaAsignatura
+            {
+                IdAula = 82,
+                IdAsignatura = 801,
+                DiasPatron = "6",
+                OrigenPatron = "MANUAL"
+            });
+            contexto.ConstruirIndices();
+
+            // Act
+            var res = _sut.ValidarFactibilidad(contexto);
+
+            // Assert: la automática no es válida (solo 1 día de ventana), por tanto debe bloquear D14
+            res.IsSuccess.Should().BeTrue();
+            res.Value.BloqueosCriticos.Should().Contain(b => b.Contains("D14_PATRON_UN_DIA"));
         }
     }
 }
