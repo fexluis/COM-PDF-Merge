@@ -372,6 +372,7 @@
     <Compile Include="Academic\Application\Interfaces\ISalvedadConflictoRepository.cs" />
     <Compile Include="Academic\Application\Services\DiaSemanaNormalizador.cs" />
     <Compile Include="Academic\Application\Services\HorarioSesionParser.cs" />
+    <Compile Include="Academic\Application\Services\JornadaHorasFormatter.cs" />
     <Compile Include="Academic\Application\Services\SesionConflictAnalyzer.cs" />
     <Compile Include="Academic\Application\Services\SesionSolapeAnalyzer.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV16_AddSalvedadesConflictos.cs" />

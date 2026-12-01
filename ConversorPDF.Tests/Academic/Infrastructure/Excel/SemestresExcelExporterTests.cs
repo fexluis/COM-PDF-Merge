@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using ConversorPDF.XLL.Academic.Application.DTOs;
+using ConversorPDF.XLL.Academic.Application.Services;
 using ConversorPDF.XLL.Academic.Domain.Models;
 using ConversorPDF.XLL.Academic.Infrastructure.Excel;
 using FluentAssertions;
@@ -230,6 +231,31 @@ namespace ConversorPDF.Tests.Academic.Infrastructure.Excel
             // Assert
             valido.Should().BeFalse();
             error.Should().Contain("(+3 sesiones huérfanas en la base, sin vinculación)");
+        }
+
+        [Fact]
+        public void ConstruirValorCeldaDia_WhenInvocadoDesdeExportador_ShouldDelegarEnJornadaHorasFormatter()
+        {
+            // Arrange (Fase 2715: cobertura de delegación del wrapper hacia Application)
+            var sabado = new DateTime(2026, 12, 5);
+            var sesionesManana = new List<SesionListItem>
+            {
+                new SesionListItem { FechaSesion = sabado, Horas = 4.0, HorarioSesion = "08:00 A 12:00" }
+            };
+            var sesionesJornadaCompleta = new List<SesionListItem>
+            {
+                new SesionListItem { FechaSesion = sabado, Horas = 8.0, HorarioSesion = "08:00 A 17:00" }
+            };
+
+            // Act
+            object actualManana = SemestresExcelExporter.ConstruirValorCeldaDia(sabado, sesionesManana);
+            object actualCompleta = SemestresExcelExporter.ConstruirValorCeldaDia(sabado, sesionesJornadaCompleta);
+
+            // Assert
+            actualManana.Should().Be(JornadaHorasFormatter.ConstruirValorCeldaDia(sabado, sesionesManana));
+            actualManana.Should().Be("4M");
+            actualCompleta.Should().Be(JornadaHorasFormatter.ConstruirValorCeldaDia(sabado, sesionesJornadaCompleta));
+            actualCompleta.Should().BeOfType<double>().Which.Should().Be(8.0);
         }
     }
 }

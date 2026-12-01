@@ -24,8 +24,8 @@ Este archivo es la **fuente única de la numeración global** de revisiones (`.c
 
 | Contador | Último asignado | Siguiente | Actualizado |
 |---|---|---|---|
-| `ronda` | 619 | 620 | 2026-12-01 |
-| `fase` | 2706 | 2707 | 2026-12-01 |
+| `ronda` | 622 | 623 | 2026-12-01 |
+| `fase` | 2716 | 2717 | 2026-12-01 |
 
 Sembrado el 2026-10-29 leyendo `implementation_plan.md` y `walkthrough.md` (`Ronda {n}` → máx. 258; `Fase {n}` → máx. 1419). Los artefactos anteriores a esa fecha no son auditables retroactivamente: no se reasignan.
 
@@ -325,6 +325,9 @@ Sembrado el 2026-10-29 leyendo `implementation_plan.md` y `walkthrough.md` (`Ron
 | R-288 | 2026-12-01 | `(revisión e implementación Ronda 617 — Fases 2698–2700: IdSede>0 estricto en ClaveCohorte, AsignaturaCodMateria en EsMismaAsignatura, 24 xUnit + 8 MSTest y plan T35..T37)` | `Wave 617` → `Ronda 617` | `T35..T37` → `Fase 2698–2700` | closed | PASS (`_evidence/20261201-150109`, Full 2189/2189) | v1.6.4.55 |
 | R-289 | 2026-12-01 | `(revisión e implementación Ronda 618 — Fases 2701–2703: IdPeriodo>0 estricto en ClaveCohorte, agrupación nivel 2 alineada a ids/CodMateria, 25 xUnit + 9 MSTest y plan T38..T40)` | `Wave 618` → `Ronda 618` | `T38..T40` → `Fase 2701–2703` | closed | PASS (`_evidence/20261201-150109`, Full 2189/2189) | v1.6.4.55 |
 | R-290 | 2026-12-01 | `(revisión e implementación Ronda 619 — Fases 2704–2706: NormalizarClave canónica única, etiqueta SEDE #IdSede, gates Build/Fast/Full 2189/2189 PASS y release v1.6.4.55)` | `Wave 619` → `Ronda 619` | `T41..T42` → `Fase 2704–2706` | closed | sin escisión (bajo umbral); PASS (`_evidence/20261201-150109`, Full 2189/2189, Fast 26/26+10/10, audit 0 nuevos `_evidence/20261201-150539-459-audit`) | v1.6.4.55 |
+| R-291 | 2026-12-01 | `(revisión e implementación Ronda 620 — Fases 2707–2710: sufijo 4M/4T solo en sábados de 4 h en SemestresExcelExporter, JornadaHorasFormatter internal, 7+7 tests xUnit y nota de cambio)` | `Wave 620` → `Ronda 620` | `T1..T4` → `Fase 2707–2710` | closed | PASS (`_evidence/20261201-165812`, Full 2210/2210) | v1.6.4.56 |
+| R-292 | 2026-12-01 | `(revisión e implementación Ronda 621 — Fases 2711–2713: F2711 aceptada ConstruirValorCeldaDia en JornadaHorasFormatter + wrapper en SemestresExcelExporter; F2712 y F2713 retiradas como falsos positivos)` | `Wave 621` → `Ronda 621` | `T50..T53` → `Fase 2711–2713` | closed | PASS (`_evidence/20261201-165812`, Full 2210/2210) | v1.6.4.56 |
+| R-293 | 2026-12-01 | `(revisión e implementación Ronda 622 — Fases 2714–2716: HorarioSesionParser tolerante, reubicación tests ConstruirValorCeldaDia a JornadaHorasFormatterTests + 2x2h, gates Build/Fast/Full 2210/2210 PASS y release v1.6.4.56)` | `Wave 622` → `Ronda 622` | `T50..T53` → `Fase 2714–2716` | closed | sin escisión (bajo umbral); PASS (`_evidence/20261201-165717` Build, `_evidence/20261201-165749` Fast 35/35, `_evidence/20261201-165812` Full 2210/2210) | v1.6.4.56 |
 
 
 

@@ -650,6 +650,59 @@ Las citas `walkthrough.md:NNNN` anteriores al corte apuntan al archivo monolitic
 | F2705 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `FormVerVinculaciones.cs:831-842`, `FormVerVinculacionesSolapesTests.cs:383-408` |
 | F2706 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `_evidence/20261201-150109` (**2189/2189 PASS**), `REGISTRY.md` (`R-281..R-290` `closed`), `v1.6.4.55` |
 
+---
+
+## Ronda 620: Sufijo `4M` / `4T` solo en sábados de 4 h en `SemestresExcelExporter` (Fases 2707–2710)
+
+### Resumen de la Ronda
+- **Fase 2707:** Creado `ConversorPDF.XLL/Academic/Application/Services/JornadaHorasFormatter.cs` (`internal static class` para evitar exportación UDF en Excel-DNA con `ExplicitExports="false"`) y registrado `<Compile Include>` en `ConversorPDF.XLL/ConversorPDF.XLL.csproj:375`.
+- **Fase 2708:** Creada suite `ConversorPDF.Tests/Academic/Application/Services/JornadaHorasFormatterTests.cs` (7 tests xUnit) y añadidos 7 tests `ConstruirValorCeldaDia` en `ConversorPDF.Tests/Academic/Infrastructure/Excel/SemestresExcelExporterTests.cs:236-352`.
+- **Fase 2709:** Implementados `ObtenerSufijo` (`08:00–12:00` → `"M"`, `13:00–17:00` → `"T"` solo sábado) y `Formatear` en `JornadaHorasFormatter.cs`, añadido helper puro `SemestresExcelExporter.ConstruirValorCeldaDia` (`SemestresExcelExporter.cs:775-810`) e integrado en `matrizDatos[r, matCol]` (`SemestresExcelExporter.cs:443-453`) conservando `subTotalFila += horasDia` numérico.
+- **Fase 2710:** Creada nota `docs/articles/changes/2026-12-01-sufijo-jornada-sabado-4h.md` y registrada fila `R-291` en `.agents/plans/REGISTRY.md` (`executing`; gates `verify.ps1 -Mode Build`/`Fast`/`Full` diferidos por restricción Paso 6).
+
+### Verificación de Principios (Ronda 620)
+
+| Fase | Comentarios acordes | Sin abstracción extra | Sin cambios adyacentes | Solución directa | Evidencia en Disco |
+|---|---|---|---|---|---|
+| F2707 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `JornadaHorasFormatter.cs:1-67`, `ConversorPDF.XLL.csproj:375` |
+| F2708 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `JornadaHorasFormatterTests.cs:1-104`, `SemestresExcelExporterTests.cs:236-352` |
+| F2709 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `JornadaHorasFormatter.cs:29-65`, `SemestresExcelExporter.cs:25-30, 443-454, 775-809` |
+| F2710 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `docs/articles/changes/2026-12-01-sufijo-jornada-sabado-4h.md`, `REGISTRY.md` (`R-291`); Paso 6: sin build/tests |
+
+---
+
+## Ronda 621: Contrato del sufijo `4M`/`4T` y consistencias de Wave 620 (Fases 2711–2713)
+
+### Resumen de la Ronda
+- **Fase 2711:** Movida la regla de agregación diaria y precondición de 4 h a `JornadaHorasFormatter.ConstruirValorCeldaDia` (`JornadaHorasFormatter.cs:25-59`) y convertida `SemestresExcelExporter.ConstruirValorCeldaDia` en wrapper de delegación (`SemestresExcelExporter.cs:775-786`), preservando los 7 tests existentes.
+- **Fase 2712:** Retirada como Falso Positivo: `ConversorPDF.XLL-AddIn64.dna:2` configura `ExplicitExports="false"` (exporta `public static` con primitivos Excel sin `[ExcelFunction]`) y `horas.ToString(...) + sufijo` ya devuelve el mismo `string` cuando `sufijo` es `null`/vacío.
+- **Fase 2713:** Retirada como Falso Positivo: `_evidence/20261201-150109` (2189/2189 PASS, `v1.6.4.55`) corresponde a `R-290` (Ronda 619, 15:02), anterior a Wave 620 (`R-291`, 16:31, `executing` con gates pendientes por Paso 6); el riesgo de celdas de texto ya existe en `docs/articles/changes/2026-12-01-sufijo-jornada-sabado-4h.md:28`.
+
+### Verificación de Principios (Ronda 621)
+
+| Fase | Comentarios acordes | Sin abstracción extra | Sin cambios adyacentes | Solución directa | Evidencia en Disco |
+|---|---|---|---|---|---|
+| F2711 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `JornadaHorasFormatter.cs:9-59`, `SemestresExcelExporter.cs:775-786` |
+| F2712 | [X] N/A (Retirada) | [X] Sí | [X] Sí | [X] Sí | `ConversorPDF.XLL-AddIn64.dna:2`, `JornadaHorasFormatter.cs:15-16, 102-105` (Sin cambios) |
+| F2713 | [X] N/A (Retirada) | [X] Sí | [X] Sí | [X] Sí | `REGISTRY.md:327-328`, `docs/articles/changes/2026-12-01-sufijo-jornada-sabado-4h.md:28-30` (Sin cambios) |
+
+---
+
+## Ronda 622: Parser tolerante, reubicación de tests, gates completos y release `1.6.4.56` (Fases 2714–2716)
+
+### Resumen de la Ronda
+- **Fase 2714:** Actualizado `HorarioSesionParser.cs` con regex segura `^(.*?)(?:\s+A(?:\s+LAS)?\s+|\s*[-–—]\s*)(.*?)$` (evitando partir `"AM"` o `"A LAS"`), normalización `A.M.`/`P.M.`, `12:00M` y `(?<=\d)\s*(AM|PM)\b`, más formatos `h:mmtt`/`hh:mmtt`; añadidos 4 tests en `HorarioSesionParserTests.cs:96-154` y `"8:00AM A 12:00M"` en `JornadaHorasFormatterTests.cs:41-51`.
+- **Fase 2715:** Movidos los 7 casos de `ConstruirValorCeldaDia` a `JornadaHorasFormatterTests.cs:117-244` + caso límite 2×2 h `08:00-12:00` → `"4M"` (`:228-243`); `SemestresExcelExporterTests.cs:236-260` conserva test de delegación del wrapper.
+- **Fase 2716:** Gates seriales en verde: `Build` (`_evidence/20261201-165717`), `Fast` **35/35** (`_evidence/20261201-165749`), `Full` **2210/2210** (`_evidence/20261201-165812`); actualizada nota `2026-12-01-sufijo-jornada-sabado-4h.md`, selladas `R-291..R-293` en `REGISTRY.md` y empaquetado release `v1.6.4.56`.
+
+### Verificación de Principios (Ronda 622)
+
+| Fase | Comentarios acordes | Sin abstracción extra | Sin cambios adyacentes | Solución directa | Evidencia en Disco |
+|---|---|---|---|---|---|
+| F2714 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `HorarioSesionParser.cs:8-67`, `HorarioSesionParserTests.cs:96-154`, `JornadaHorasFormatterTests.cs:41-51` |
+| F2715 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `JornadaHorasFormatterTests.cs:117-244`, `SemestresExcelExporterTests.cs:236-260` |
+| F2716 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `_evidence/20261201-165812` (**2210/2210 PASS**), `REGISTRY.md` (`R-291..R-293` `closed`), `v1.6.4.56` |
+
 
 
 

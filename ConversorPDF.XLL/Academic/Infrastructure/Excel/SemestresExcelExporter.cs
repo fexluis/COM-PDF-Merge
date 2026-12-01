@@ -25,6 +25,8 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
         /// <summary>
         /// Realiza la exportación de las sesiones hacia la hoja activa de Excel, dibujando un calendario dinámico con las horas consolidadas por día,
         /// diferenciando los días festivos y los días de sesiones presenciales mediante un código de colores específico.
+        /// Para sábados con exactamente 4 h en una única franja canónica (<c>08:00–12:00</c> o <c>13:00–17:00</c>), escribe <c>"4M"</c> o <c>"4T"</c>;
+        /// todos los demás días y la columna <c>SubTotal</c> permanecen numéricos (Fase 2709).
         /// </summary>
         /// <param name="items">Colección de sesiones académicas a consolidar.</param>
         /// <param name="periodoNombre">Nombre descriptivo del periodo académico.</param>
@@ -441,7 +443,8 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                             if (sesionesDia.Any())
                             {
                                 double horasDia = sesionesDia.Sum(s => s.Horas);
-                                matrizDatos[r, matCol] = horasDia;
+                                // Fase 2709: sufijo "4M"/"4T" únicamente para sábados de 4 h con franja canónica; SubTotal permanece numérico.
+                                matrizDatos[r, matCol] = ConstruirValorCeldaDia(currentDate, sesionesDia);
                                 subTotalFila += horasDia;
 
                                 if (sesionesDia.Any(s => s.Viatica))
@@ -767,6 +770,19 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
             return (d ?? string.Empty).Trim().ToUpperInvariant()
                 .Replace("Á", "A").Replace("É", "E").Replace("Í", "I")
                 .Replace("Ó", "O").Replace("Ú", "U").Replace("Ü", "U");
+        }
+
+        /// <summary>
+        /// Construye el valor a volcar en la celda del calendario para un día concreto delegando
+        /// la regla de negocio (sábado de 4 h con franja canónica única → <c>"4M"</c>/<c>"4T"</c>,
+        /// resto numérico) en <see cref="JornadaHorasFormatter.ConstruirValorCeldaDia"/> (Fases 2709 y 2711).
+        /// </summary>
+        /// <param name="fecha">Fecha de la columna evaluada.</param>
+        /// <param name="sesionesDia">Sesiones de la vinculación correspondientes a <paramref name="fecha"/>.</param>
+        /// <returns><c>"4M"</c>, <c>"4T"</c>, <see cref="double"/> con las horas del día o <c>null</c>.</returns>
+        public static object ConstruirValorCeldaDia(DateTime fecha, IReadOnlyList<SesionListItem> sesionesDia)
+        {
+            return JornadaHorasFormatter.ConstruirValorCeldaDia(fecha, sesionesDia);
         }
 
         // Fase 1932: Métodos de cálculo y validación de cuadre independientes de Excel COM

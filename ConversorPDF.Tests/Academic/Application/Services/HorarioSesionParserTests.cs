@@ -92,5 +92,65 @@ namespace ConversorPDF.Tests.Academic.Application.Services
             // Assert
             result.IsFailure.Should().BeTrue();
         }
+
+        [Fact]
+        public void TryParse_WhenDesignadoresSinEspacio8AmA12M_ShouldReturnSuccessWithCorrectTimeSpan()
+        {
+            // Arrange (Fase 2714)
+            string text = "8:00AM A 12:00M";
+
+            // Act
+            var result = HorarioSesionParser.TryParse(text);
+
+            // Assert
+            result.IsSuccess.Should().BeTrue();
+            result.Value.Inicio.Should().Be(new TimeSpan(8, 0, 0));
+            result.Value.Fin.Should().Be(new TimeSpan(12, 0, 0));
+        }
+
+        [Fact]
+        public void TryParse_WhenSeparadorGuionCorto08A12_ShouldReturnSuccessWithCorrectTimeSpan()
+        {
+            // Arrange (Fase 2714)
+            string text = "08:00-12:00";
+
+            // Act
+            var result = HorarioSesionParser.TryParse(text);
+
+            // Assert
+            result.IsSuccess.Should().BeTrue();
+            result.Value.Inicio.Should().Be(new TimeSpan(8, 0, 0));
+            result.Value.Fin.Should().Be(new TimeSpan(12, 0, 0));
+        }
+
+        [Fact]
+        public void TryParse_WhenSeparadorEnDash13A17_ShouldReturnSuccessWithCorrectTimeSpan()
+        {
+            // Arrange (Fase 2714)
+            string text = "13:00–17:00";
+
+            // Act
+            var result = HorarioSesionParser.TryParse(text);
+
+            // Assert
+            result.IsSuccess.Should().BeTrue();
+            result.Value.Inicio.Should().Be(new TimeSpan(13, 0, 0));
+            result.Value.Fin.Should().Be(new TimeSpan(17, 0, 0));
+        }
+
+        [Fact]
+        public void TryParse_WhenSeparadorALasYPuntosEnDesignador_ShouldReturnSuccessWithCorrectTimeSpan()
+        {
+            // Arrange (Fase 2714)
+            string text = "8:00 A.M. A LAS 12:00 P.M.";
+
+            // Act
+            var result = HorarioSesionParser.TryParse(text);
+
+            // Assert
+            result.IsSuccess.Should().BeTrue();
+            result.Value.Inicio.Should().Be(new TimeSpan(8, 0, 0));
+            result.Value.Fin.Should().Be(new TimeSpan(12, 0, 0));
+        }
     }
 }
