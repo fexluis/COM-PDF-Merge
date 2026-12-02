@@ -257,5 +257,69 @@ namespace ConversorPDF.Tests.Academic.Infrastructure.Excel
             actualCompleta.Should().Be(JornadaHorasFormatter.ConstruirValorCeldaDia(sabado, sesionesJornadaCompleta));
             actualCompleta.Should().BeOfType<double>().Which.Should().Be(8.0);
         }
+
+        [Fact]
+        public void ConstruirBannerCuadre_WhenProduccionSinCuadre_ShouldReturnNull()
+        {
+            // Arrange (Fase 2718: en Producción esperado=null es normal y no debe emitir aviso ni amarillo)
+            bool marcarBannerParcial = true;
+            CuadreCorrida esperado = null;
+            bool esModoAg = false;
+
+            // Act
+            string actual = SemestresExcelExporter.ConstruirBannerCuadre(
+                marcarBannerParcial, esperado, esModoAg, 10, 40.0, 0);
+
+            // Assert
+            actual.Should().BeNull();
+        }
+
+        [Fact]
+        public void ConstruirBannerCuadre_WhenModoAgSinReferencia_ShouldReturnSinControl()
+        {
+            // Arrange (Fase 2718: en MODO AG sin corrida de referencia debe advertir falta de control de cuadre)
+            bool marcarBannerParcial = true;
+            CuadreCorrida esperado = null;
+            bool esModoAg = true;
+
+            // Act
+            string actual = SemestresExcelExporter.ConstruirBannerCuadre(
+                marcarBannerParcial, esperado, esModoAg, 10, 40.0, 0);
+
+            // Assert
+            actual.Should().Be("[SIN CONTROL DE CUADRE: totales no verificados]");
+        }
+
+        [Fact]
+        public void ConstruirBannerCuadre_WhenModoAgConCuadreParcial_ShouldReturnAlcanceParcialConConteos()
+        {
+            // Arrange (Fase 2718: en MODO AG con vista filtrada respecto a la corrida debe indicar conteos con InvariantCulture)
+            bool marcarBannerParcial = true;
+            var esperado = new CuadreCorrida();
+            bool esModoAg = true;
+
+            // Act
+            string actual = SemestresExcelExporter.ConstruirBannerCuadre(
+                marcarBannerParcial, esperado, esModoAg, 10, 40.0, 2);
+
+            // Assert
+            actual.Should().Be("[ALCANCE PARCIAL: 10 sesiones / 40 h / 2 vac]");
+        }
+
+        [Fact]
+        public void ConstruirBannerCuadre_WhenNoRequiereBanner_ShouldReturnNull()
+        {
+            // Arrange (Fase 2718: si ValidarCuadre no solicita banner, nunca se emite prefijo)
+            bool marcarBannerParcial = false;
+            CuadreCorrida esperado = null;
+            bool esModoAg = true;
+
+            // Act
+            string actual = SemestresExcelExporter.ConstruirBannerCuadre(
+                marcarBannerParcial, esperado, esModoAg, 10, 40.0, 0);
+
+            // Assert
+            actual.Should().BeNull();
+        }
     }
 }

@@ -781,6 +781,7 @@
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV83_AddAgPeriodoVentanaAuditoria.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV84_AddAgCorridaVacantesConsentidas.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV85_NormalizarDiasPatronUnDia.cs" />
+    <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV86_SembrarAsignaturaCupoProfundizacion.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgCandidatoPlanAprobado.cs" />
     <Compile Include="Academic\Domain\Interfaces\IAgCandidatoPlanAprobadoRepository.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Repositories\AgCandidatoPlanAprobadoRepository.cs" />

@@ -24,8 +24,8 @@ Este archivo es la **fuente única de la numeración global** de revisiones (`.c
 
 | Contador | Último asignado | Siguiente | Actualizado |
 |---|---|---|---|
-| `ronda` | 622 | 623 | 2026-12-01 |
-| `fase` | 2716 | 2717 | 2026-12-01 |
+| `ronda` | 629 | 630 | 2026-12-01 |
+| `fase` | 2732 | 2733 | 2026-12-01 |
 
 Sembrado el 2026-10-29 leyendo `implementation_plan.md` y `walkthrough.md` (`Ronda {n}` → máx. 258; `Fase {n}` → máx. 1419). Los artefactos anteriores a esa fecha no son auditables retroactivamente: no se reasignan.
 
@@ -328,6 +328,13 @@ Sembrado el 2026-10-29 leyendo `implementation_plan.md` y `walkthrough.md` (`Ron
 | R-291 | 2026-12-01 | `(revisión e implementación Ronda 620 — Fases 2707–2710: sufijo 4M/4T solo en sábados de 4 h en SemestresExcelExporter, JornadaHorasFormatter internal, 7+7 tests xUnit y nota de cambio)` | `Wave 620` → `Ronda 620` | `T1..T4` → `Fase 2707–2710` | closed | PASS (`_evidence/20261201-165812`, Full 2210/2210) | v1.6.4.56 |
 | R-292 | 2026-12-01 | `(revisión e implementación Ronda 621 — Fases 2711–2713: F2711 aceptada ConstruirValorCeldaDia en JornadaHorasFormatter + wrapper en SemestresExcelExporter; F2712 y F2713 retiradas como falsos positivos)` | `Wave 621` → `Ronda 621` | `T50..T53` → `Fase 2711–2713` | closed | PASS (`_evidence/20261201-165812`, Full 2210/2210) | v1.6.4.56 |
 | R-293 | 2026-12-01 | `(revisión e implementación Ronda 622 — Fases 2714–2716: HorarioSesionParser tolerante, reubicación tests ConstruirValorCeldaDia a JornadaHorasFormatterTests + 2x2h, gates Build/Fast/Full 2210/2210 PASS y release v1.6.4.56)` | `Wave 622` → `Ronda 622` | `T50..T53` → `Fase 2714–2716` | closed | sin escisión (bajo umbral); PASS (`_evidence/20261201-165717` Build, `_evidence/20261201-165749` Fast 35/35, `_evidence/20261201-165812` Full 2210/2210) | v1.6.4.56 |
+| R-294 | 2026-12-01 | `(revisión e implementación Ronda 623 — Fases 2717–2719: ocultar aviso de cuadre y fondo amarillo en MODO PRODUCCIÓN en SemestresExcelExporter, ConstruirBannerCuadre, 4 tests xUnit y nota de cambio)` | `Wave 623` → `Ronda 623` | `T1..T3` → `Fase 2717–2719` | closed | PASS (`_evidence/20261201-201604` Fast 13/13, `_evidence/20261201-201618` Full 2223/2223) | v1.6.4.57 |
+| R-295 | 2026-12-01 | `(revisión e implementación Ronda 624 — Fase 2720: retirar defaults silenciosos de esperado y modo en SemestresExcelExporter.Exportar)` | `Wave 624` → `Ronda 624` | `T1` → `Fase 2720` | closed | PASS (`_evidence/20261201-201604` Fast 13/13, `_evidence/20261201-201618` Full 2223/2223) | v1.6.4.57 |
+| R-296 | 2026-12-01 | `(revisión e implementación Ronda 625 — Fases 2721–2724: corregir semilla usuarios.sql:339, migración V86 CUPRO id=308 idempotente/normalizadora, registro SqliteHelper/csproj, 5 tests MigrationV86Tests y nota de cambio)` | `Wave 625` → `Ronda 625` | `T1..T4` → `Fase 2721–2724` | closed | PASS (`_evidence/20261201-201544` Fast 9/9, `_evidence/20261201-201618` Full 2223/2223) | v1.6.4.57 |
+| R-297 | 2026-12-01 | `(revisión e implementación Ronda 626 — Fases 2725–2727: inserción CUPRO con id autogenerado ante colisión en id=308, test CRDT con id distinto 999 y gate pendiente V86)` | `Wave 626` → `Ronda 626` | `T1, T4` → `Fase 2725–2727` | closed | PASS (`_evidence/20261201-201544` Fast 9/9, `_evidence/20261201-201618` Full 2223/2223) | v1.6.4.57 |
+| R-298 | 2026-12-01 | `(revisión e implementación Ronda 627 — Fases 2728–2729: id de respaldo determinista 2000308 para convergencia CRDT en MigrationV86, test 4 actualizado y gate pendiente V86)` | `Wave 627` → `Ronda 627` | `T1, T4` → `Fase 2728–2729` | closed | PASS (`_evidence/20261201-201544` Fast 9/9, `_evidence/20261201-201618` Full 2223/2223) | v1.6.4.57 |
+| R-299 | 2026-12-01 | `(revisión e implementación Ronda 628 — Fases 2730–2731: retiro de catch global en MigrationV86, throw ante colisión doble/esquema indeterminado para reintento en SchemaMigrator y 2 tests adicionales)` | `Wave 628` → `Ronda 628` | `T1` → `Fase 2730–2731` | closed | PASS (`_evidence/20261201-201544` Fast 9/9, `_evidence/20261201-201618` Full 2223/2223) | v1.6.4.57 |
+| R-300 | 2026-12-01 | `(revisión e implementación Ronda 629 — Fase 2732: cobertura ExistenciaSql.Indeterminada en MigrationV86Tests, gates Build/Fast/Full 2223/2223 PASS y release v1.6.4.57)` | `Wave 629` → `Ronda 629` | `T1` → `Fase 2732` | closed | sin escisión (bajo umbral); PASS (`_evidence/20261201-201521` Build, `_evidence/20261201-201544` Fast 9/9, `_evidence/20261201-201604` Fast 13/13, `_evidence/20261201-201618` Full 2223/2223) | v1.6.4.57 |
 
 
 

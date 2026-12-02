@@ -335,8 +335,8 @@ INSERT OR IGNORE INTO asignaturas (
 (53, 1, 'X', 10, 'PT011', 'APT53-CRD', 2, 'A Distancia', 'ELEDO', 'LE', 'Electiva II', 2, 32, 'LIBRE ELECCION', 'Teorico-práctico', 'N. A.'),
 (54, 1, 'X', 10, 'PT011', 'APT54-CRD', 2, 'A Distancia', 'EMRAP', 'O P y G', 'Enfoques y modelos recientes de la administracion pública', 2, 32, 'DISCIPLINAR/ PROFESIONALIZANTE', 'Teorico-práctico', 'N. A.'),
 (55, 1, 'X', 10, 'PT011', 'APT55-CRD', 4, 'A Distancia', 'LAELE', 'LE', 'Laboratorio electivo', 4, 64, 'LIBRE ELECCION', 'Práctico', 'N. A.'),
-(56, 1, 'X', 10, 'PT011', 'APT56-CRD', 7, 'A Distancia', 'OPGRA', 'LE', 'Opcion de Grado', 7, 112, 'PROFUNDIZACION', 'Teorico - Práctico', 'Haber cursado y aprobado el 85% de los créditos');
-
+(56, 1, 'X', 10, 'PT011', 'APT56-CRD', 7, 'A Distancia', 'OPGRA', 'LE', 'Opcion de Grado', 7, 112, 'PROFUNDIZACION', 'Teorico - Práctico', 'Haber cursado y aprobado el 85% de los créditos'),
+(308, 1, 'X', 10, 'PT011', 'APT56-CRD', 7, 'A Distancia', 'CUPRO', 'LE', 'Curso de Profundización', 7, 112, 'PROFUNDIZACION', 'Teorico - Práctico', 'Haber cursado y aprobado el 85% de los créditos');
 
 INSERT OR IGNORE INTO asignaturas (id, idprograma, semestre, num_nivel, cod_unidad, cod_materia, uni_teorica, metodologia, abreviatura, nucleo, nombre, creditos, int_horaria, tipoasignatura, tipocredito, prerequisito) VALUES
 (57,5,'I',1,'AP001','AP06-CRD',3,'Presencial','TDL',NULL,'Taller de Lectoescrituras',3,4,NULL,NULL,NULL),

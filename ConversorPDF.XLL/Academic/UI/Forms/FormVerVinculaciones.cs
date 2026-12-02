@@ -1955,8 +1955,9 @@ ORDER BY v.es_dura DESC, v.regla, v.id;";
                     var presenciales = ObtenerRangosPorTipo("PRESENCIAL");
 
                     // Confirmado: SemestresExcelExporter existe en Academic\Infrastructure\Excel\SemestresExcelExporter.cs
+                    // Fase 2717: Pasar _modo para omitir el aviso de cuadre en Producción sin corrida de referencia
                     var exporter = new SemestresExcelExporter(_excelApp);
-                    exporter.Exportar(_items, periodoNombre, festivos, presenciales, _cacheTerceros, _cuadreEsperado);
+                    exporter.Exportar(_items, periodoNombre, festivos, presenciales, _cacheTerceros, _cuadreEsperado, _modo);
                     MessageBox.Show("Exportación finalizada.", "Exportar Semestres", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 }
                 else

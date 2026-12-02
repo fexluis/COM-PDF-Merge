@@ -702,6 +702,116 @@ Las citas `implementation_plan.md:NNNN` anteriores al corte apuntan al archivo m
 | 2715 | `JornadaHorasFormatterTests.cs`, `SemestresExcelExporterTests.cs` | Aceptada |
 | 2716 | `2026-12-01-sufijo-jornada-sabado-4h.md`, `REGISTRY.md`, `_evidence/20261201-165812` | Aceptada (PASS 2210/2210, `v1.6.4.56`) |
 
+---
+
+## Ronda 623: Ocultar aviso de cuadre en MODO PRODUCCIÓN en `SemestresExcelExporter` (Fases 2717–2719)
+
+### Resumen de la Ronda
+- **Fase 2717 (T1):** Añadido parámetro opcional `AgModoDatos modo = null` a `SemestresExcelExporter.Exportar`, extraído método puro `ConstruirBannerCuadre` (formateando `horas` con `CultureInfo.InvariantCulture`, agregando `using System.Globalization;` faltante y llaves explícitas), ligados prefijo y fondo amarillo (`0xC0FFFF`) del título a `!string.IsNullOrEmpty(bannerParcialTexto)` sin alterar `ValidarCuadre`, y actualizada la única llamada en `FormVerVinculaciones.cs:1959` para pasar `_modo`.
+- **Fase 2718 (T2):** Añadidos 4 tests xUnit en `SemestresExcelExporterTests.cs` (`ConstruirBannerCuadre_WhenProduccionSinCuadre_ShouldReturnNull`, `WhenModoAgSinReferencia`, `WhenModoAgConCuadreParcial`, `WhenNoRequiereBanner`); ejecución RED/GREEN diferida por restricción Paso 6.
+- **Fase 2719 (T3):** Creada nota de cambio `docs/articles/changes/2026-12-01-ocultar-banner-cuadre-produccion.md` y registrada fila `R-294` (`executing`) en `.agents/plans/REGISTRY.md`; gates `verify.ps1 -Mode Build`/`Fast`/`Full` diferidos por restricción Paso 6.
+
+### Soporte realizado por fase
+
+| Fase | Archivos | Estado |
+|---|---|---|
+| 2717 | `SemestresExcelExporter.cs`, `FormVerVinculaciones.cs` | Aceptada |
+| 2718 | `SemestresExcelExporterTests.cs` | Aceptada (sin ejecución por Paso 6) |
+| 2719 | `2026-12-01-ocultar-banner-cuadre-produccion.md`, `REGISTRY.md` | Aceptada (parcial bajo Paso 6: gate diferido) |
+
+---
+
+## Ronda 624: Eliminación de valor por defecto silencioso en `SemestresExcelExporter.Exportar` (Fase 2720)
+
+### Resumen de la Ronda
+- **Fase 2720 (T1):** Retirados los valores por defecto `= null` de `CuadreCorrida esperado` y `AgModoDatos modo` en `SemestresExcelExporter.Exportar` (`SemestresExcelExporter.cs:39-46`), exigiendo declaración explícita en compilación para evitar que futuros llamadores en MODO AG omitan `modo` y pierdan el aviso de cuadre en silencio (único llamador existente: `FormVerVinculaciones.cs:1960`, que ya pasa ambos argumentos; la alternativa `AgModoDatos.Determinista` como default no compila en C# por CS1736). Actualizados XML doc y nota de cambio.
+
+### Soporte realizado por fase
+
+| Fase | Archivos | Estado |
+|---|---|---|
+| 2720 | `SemestresExcelExporter.cs`, `2026-12-01-ocultar-banner-cuadre-produccion.md` | Aceptada |
+
+---
+
+## Ronda 625: Migración V86 (`CUPRO`, asignatura 308) y corrección de semilla (Fases 2721–2724)
+
+### Resumen de la Ronda
+- **Fase 2721 (T1):** Corregido nombre en `usuarios.sql:339` (`Curso de Profundizacón` → `Curso de Profundización`), creada migración aditiva y tolerante `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs` (`Version => 86`, `Aditiva => true`, guardas `SqliteHelper.TablaExiste` + `programas.id = 1`, `transaction: transaction` nombrado en todas las llamadas Dapper, precedencia `ORDER BY CASE` de clave `(1, 'X', 'CUPRO')` sobre `id = 308`, guarda `abreviatura == "CUPRO"` para normalización exclusiva de `nombre`, `Convert.ToInt64`/`as string`), registrada en `SqliteHelper.cs:387` y añadida en `ConversorPDF.XLL.csproj:784`.
+- **Fase 2722 (T2):** Creada suite `ConversorPDF.Tests/Academic/Infrastructure/Persistence/Migrations/MigrationV86Tests.cs` (5 casos xUnit + SQLite `:memory:` con `PRAGMA foreign_keys = ON` y `BeEquivalentTo`). Ejecución RED/GREEN diferida por restricción Paso 6.
+- **Fase 2723 (T3):** Implementación de `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs` alineada directamente con los 5 casos y las correcciones preventivas de Dapper/conflicto; verificación `-Mode Fast -Filter "FullyQualifiedName~MigrationV86"` diferida por restricción Paso 6.
+- **Fase 2724 (T4):** Creada nota de cambio `docs/articles/changes/2026-12-01-migracion-asignatura-cupo.md` (con smoke SQL y gates pendientes) y registrada fila `R-296` (`executing`) en `.agents/plans/REGISTRY.md`; gates `verify.ps1 -Mode Build`/`Fast`/`Full` diferidos por restricción Paso 6.
+
+### Soporte realizado por fase
+
+| Fase | Archivos | Estado |
+|---|---|---|
+| 2721 | `usuarios.sql`, `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs`, `SqliteHelper.cs`, `ConversorPDF.XLL.csproj` | Aceptada |
+| 2722 | `MigrationV86Tests.cs` | Aceptada (sin ejecución por Paso 6) |
+| 2723 | `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs` | Aceptada (parcial bajo Paso 6: gate Fast diferido) |
+| 2724 | `2026-12-01-migracion-asignatura-cupo.md`, `REGISTRY.md` | Aceptada (parcial bajo Paso 6: gate Full diferido) |
+
+---
+
+## Ronda 626: Colisión de id en la siembra V86 (Fases 2725–2727)
+
+### Resumen de la Ronda
+- **Fase 2725 (T1):** Corregido el manejo de colisión de PK en `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs:142-182`: si `id = 308` pertenece a otra asignatura y `CUPRO` no existe (garantizado por el `ORDER BY CASE`), se preserva la fila ajena y se inserta `CUPRO` con `id` autogenerado (`AUTOINCREMENT`), actualizando XML doc y ajustando Test 4 en `MigrationV86Tests.cs:89-154` (`Up_WhenId308BelongsToOtherSubject_ShouldPreserveExistingAndInsertCupRoWithAutoId`, con doble ejecución para verificar idempotencia bajo colisión de PK).
+- **Fase 2726 (T1):** Añadido 6.º caso `Up_WhenCupRoExistsWithDifferentIdAndTypo_ShouldNormalizeThatRowWithoutInserting308` en `MigrationV86Tests.cs:219-282` cubriendo réplica CRDT (`CUPRO` en `id = 999` con errata → normaliza `id = 999`, 1 fila total, 0 filas en `id = 308`).
+- **Fase 2727 (T4):** Gate `verify.ps1` (`Build`, `Fast`, `Full`) + smoke SQL de V86 registrados como pendientes en `docs/articles/changes/2026-12-01-migracion-asignatura-cupo.md` y `.agents/plans/REGISTRY.md` (`R-297`, `executing`), respetando restricción Paso 6 (sin compilación ni ejecución).
+
+### Soporte realizado por fase
+
+| Fase | Archivos | Estado |
+|---|---|---|
+| 2725 | `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs`, `MigrationV86Tests.cs`, `2026-12-01-migracion-asignatura-cupo.md` | Aceptada |
+| 2726 | `MigrationV86Tests.cs`, `2026-12-01-migracion-asignatura-cupo.md` | Aceptada |
+| 2727 | `2026-12-01-migracion-asignatura-cupo.md`, `REGISTRY.md` | Aceptada (diferida por Paso 6: sin build/tests) |
+
+---
+
+## Ronda 627: Determinismo del id de respaldo (CRDT) en la siembra V86 (Fases 2728–2729)
+
+### Resumen de la Ronda
+- **Fase 2728 (T1):** Sustituida la inserción sin `id` (autoincremental, no determinista entre réplicas CRDT en `asignaturas`, `SyncInitializer.cs:23`) en `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs:19, 70-154` por el `id` de respaldo fijo positivo `IdRespaldoDeterminista = 2000308`. Ampliada `sqlBuscar` con `OR id = @IdRespaldo` y `ORDER BY CASE` (`CUPRO` → `308` → `2000308`), unificando la inserción en un único `INSERT OR IGNORE` (elige `308` si está libre y `2000308` si `308` está ocupado por otra asignatura, registrando advertencia sin fallo si ambos estuvieran ocupados). Actualizados XML doc, nota de cambio y Test 4 (`MigrationV86Tests.cs:89-155`, `Up_WhenId308BelongsToOtherSubject_ShouldPreserveExistingAndInsertCupRoWithDeterministicId`, asertando `actualCupRo.Id.Should().Be(2000308)` con doble `Up`).
+- **Fase 2729 (T4):** Actualizado smoke SQL (`WHERE abreviatura = 'CUPRO' OR id IN (308, 2000308)`) en `docs/articles/changes/2026-12-01-migracion-asignatura-cupo.md` y registrada fila `R-298` (`executing`) en `.agents/plans/REGISTRY.md`; gates `verify.ps1 -Mode Build`/`Fast`/`Full` diferidos por restricción Paso 6.
+
+### Soporte realizado por fase
+
+| Fase | Archivos | Estado |
+|---|---|---|
+| 2728 | `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs`, `MigrationV86Tests.cs`, `2026-12-01-migracion-asignatura-cupo.md` | Aceptada |
+| 2729 | `2026-12-01-migracion-asignatura-cupo.md`, `REGISTRY.md` | Aceptada (diferida por Paso 6: sin build/tests) |
+
+---
+
+## Ronda 628: El `catch` local anula el reintento del migrador (Fases 2730–2731)
+
+### Resumen de la Ronda
+- **Fase 2730 (T1):** Eliminado el `try/catch` global de `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs` (que anulaba la tolerancia con reintento de `SchemaMigrator.cs:171-186` al registrar `__SchemaVersion = 86` tras errores transitorios o colisión doble). Diferenciado `ExistenciaSql.Indeterminada` (lanza `InvalidOperationException`, alineado con V84) frente a `ExistenciaSql.NoExiste` y `programas.id = 1` ausente (`return` limpio para "no aplica"), y reemplazado el `return` silencioso en `insertadas == 0` (`:148-153`) por `throw new InvalidOperationException(...)` cuando `308` y `2000308` están ambos ocupados por otras materias. Actualizados XML doc y nota de cambio.
+- **Fase 2731 (T1):** Añadidos 2 casos en `MigrationV86Tests.cs:285-419` (`Up_WhenFallbackIdOccupiedBut308Free_ShouldInsertWith308` y `Up_WhenBothIdsOccupiedAndNoCupRo_ShouldThrowWithoutInserting`), completando 8 pruebas xUnit. Gate `Build`/`Fast`/`Full` (Fase 2729) sigue pendiente por restricción Paso 6.
+
+### Soporte realizado por fase
+
+| Fase | Archivos | Estado |
+|---|---|---|
+| 2730 | `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs`, `2026-12-01-migracion-asignatura-cupo.md` | Aceptada |
+| 2731 | `MigrationV86Tests.cs`, `2026-12-01-migracion-asignatura-cupo.md` | Aceptada (sin ejecución por Paso 6) |
+
+---
+
+## Ronda 629: Cierre de V86 — cobertura `Indeterminada`, gates completos y release `1.6.4.57` (Fase 2732)
+
+### Resumen de la Ronda
+- **Fase 2732 (T1):** Añadido 9.º caso `Up_WhenSchemaCheckIndeterminate_ShouldThrow` en `MigrationV86Tests.cs:421-434` (conexión sin `Open()` → `TablaExiste == ExistenciaSql.Indeterminada` → `InvalidOperationException` con `"*Esquema indeterminado*"`).
+- **Gates y Release (`v1.6.4.57`, cierre de Fases 2717–2732):** Ejecutados gates seriales en verde: `Build` (`_evidence/20261201-201521`), `Fast` `MigrationV86` **9/9 PASS** (`_evidence/20261201-201544`), `Fast` `SemestresExcelExporter` **13/13 PASS** (`_evidence/20261201-201604`), `Full` **2223/2223 PASS** (`_evidence/20261201-201618`); actualizadas notas de cambio, selladas `R-294..R-300` en `.agents/plans/REGISTRY.md` y empaquetado release `v1.6.4.57`.
+
+### Soporte realizado por fase
+
+| Fase | Archivos | Estado |
+|---|---|---|
+| 2732 | `MigrationV86Tests.cs`, `2026-12-01-migracion-asignatura-cupo.md`, `2026-12-01-ocultar-banner-cuadre-produccion.md`, `REGISTRY.md`, `_evidence/20261201-201618` | Aceptada (PASS 2223/2223, `v1.6.4.57`) |
+
 
 
 

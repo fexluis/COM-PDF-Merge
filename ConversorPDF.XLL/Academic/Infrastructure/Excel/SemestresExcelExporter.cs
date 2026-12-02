@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.InteropServices;
 using ConversorPDF.XLL.Academic.Application.DTOs;
@@ -33,14 +34,16 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
         /// <param name="festivos">Lista de rangos de fechas (Inicio, Fin) que se consideran como días FESTIVOS.</param>
         /// <param name="presenciales">Lista de rangos de fechas (Inicio, Fin) que se consideran como sesiones PRESENCIALES para viáticos.</param>
         /// <param name="terceros">Caché de terceros para resolver residencia.</param>
-        /// <param name="esperado">Cuadre esperado de la corrida para validación previa.</param>
+        /// <param name="esperado">Cuadre esperado de la corrida para validación previa (<c>null</c> explícito cuando no existe corrida de referencia).</param>
+        /// <param name="modo">Modo de operación obligatorio (<see cref="AgModoDatos"/>; sin valor por defecto desde Fase 2720 para impedir omisiones silenciosas en MODO AG). En Producción (<c>null</c> o <c>!EsModoAg</c>) sin referencia de corrida no se emite aviso de cuadre ni resalte amarillo en el título (Fase 2717).</param>
         public void Exportar(
             List<SesionListItem> items,
             string periodoNombre,
             List<(DateTime Inicio, DateTime Fin)> festivos,
             List<(DateTime Inicio, DateTime Fin)> presenciales,
             Dictionary<string, Tercero> terceros,
-            CuadreCorrida esperado = null)
+            CuadreCorrida esperado,
+            AgModoDatos modo)
         {
             if (items == null || !items.Any(s => s.FechaSesion.HasValue))
             {
@@ -71,13 +74,15 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                 throw new InvalidOperationException(errorCuadre);
             }
 
-            string bannerParcialTexto = null;
-            if (marcarBannerParcial)
-            {
-                bannerParcialTexto = esperado != null
-                    ? $"[ALCANCE PARCIAL: {items.Count} sesiones / {items.Sum(i => i.Horas):0.#} h / {items.Count(i => i.EsVacante == 1)} vac]"
-                    : "[SIN CONTROL DE CUADRE: totales no verificados]";
-            }
+            // Fase 2717: Decidir el aviso de cuadre según el modo (en Producción sin corrida de referencia se omite)
+            bool esModoAg = modo != null && modo.EsModoAg;
+            string bannerParcialTexto = ConstruirBannerCuadre(
+                marcarBannerParcial,
+                esperado,
+                esModoAg,
+                items.Count,
+                items.Sum(i => i.Horas),
+                items.Count(i => i.EsVacante == 1));
 
             // Fase 512 & 1933: Logging de proyección con detección de duplicados
             var rep = grupos
@@ -97,44 +102,44 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
 
             dynamic ws = null;
             dynamic allCells = null;
-            
+
             dynamic tituloC1 = null;
             dynamic tituloC2 = null;
             dynamic rangeTitulo = null;
             dynamic tituloFont = null;
-            
+
             dynamic rangeFechas = null;
-            
+
             dynamic rangeDias = null;
-            
+
             dynamic subtotalHeaderCell = null;
-            
+
             dynamic row1 = null;
             dynamic row2 = null;
             dynamic fontRow1 = null;
             dynamic fontRow2 = null;
-            
+
             dynamic startCell = null;
             dynamic endCell = null;
             dynamic dataRange = null;
-            
+
             dynamic horasFmtC1 = null;
             dynamic horasFmtC2 = null;
             dynamic horasFormatRange = null;
-            
+
             dynamic dateFmtC1 = null;
             dynamic dateFmtC2 = null;
             dynamic dateFormatRange = null;
-            
+
             dynamic subFmtC1 = null;
             dynamic subFmtC2 = null;
             dynamic subtotalFormatRange = null;
-            
+
             dynamic borderC1 = null;
             dynamic borderC2 = null;
             dynamic borderRange = null;
             dynamic borders = null;
-            
+
             dynamic colAll = null;
             dynamic col2 = null;
             dynamic col5 = null;
@@ -251,16 +256,18 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                     tituloC2 = ws.Cells[1, cabecerasFijas.Length];
                     rangeTitulo = ws.Range[tituloC1, tituloC2];
                     rangeTitulo.Merge();
-                    // Fase 2115: Título explícito de hoja de trabajo para la programación docente
+                    // Fase 2115 & 2717: Título explícito; prefijo y fondo amarillo ligados a bannerParcialTexto (evita amarillo sin mensaje en Producción)
                     string tituloBase = "HOJA DE TRABAJO PROGRAMACION DOCENTE PERIODO " + (periodoNombre ?? "").Trim();
-                    rangeTitulo.Value = marcarBannerParcial ? $"{bannerParcialTexto} {tituloBase}" : tituloBase;
+                    rangeTitulo.Value = !string.IsNullOrEmpty(bannerParcialTexto)
+                        ? $"{bannerParcialTexto} {tituloBase}"
+                        : tituloBase;
                     tituloFont = rangeTitulo.Font;
                     tituloFont.Bold = true;
                     tituloFont.Size = 12;
                     try { Marshal.ReleaseComObject(tituloFont); } catch { }
                     tituloFont = null;
                     rangeTitulo.HorizontalAlignment = -4108;
-                    if (marcarBannerParcial)
+                    if (!string.IsNullOrEmpty(bannerParcialTexto))
                     {
                         try
                         {
@@ -293,7 +300,7 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                     }
 
                     int colBase = cabecerasFijas.Length + 1;
-                    
+
                     object[,] fechasRow1 = new object[1, allDates.Count];
                     object[,] diasRow2 = new object[1, allDates.Count];
 
@@ -331,7 +338,7 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                     }
                     finally
                     {
-                        if (rangeDias != null)   { try { Marshal.ReleaseComObject(rangeDias); } catch { } rangeDias = null; }
+                        if (rangeDias != null) { try { Marshal.ReleaseComObject(rangeDias); } catch { } rangeDias = null; }
                         if (rangeFechas != null) { try { Marshal.ReleaseComObject(rangeFechas); } catch { } rangeFechas = null; }
                     }
 
@@ -398,7 +405,7 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
 
                         matrizDatos[r, 2] = primerItem.Modalidad ?? "";
                         matrizDatos[r, 3] = primerItem.Semestre ?? "";
-                        
+
                         double totalHoras = Math.Round(sesionesGrupo.Sum(s => s.Horas), 1);
                         matrizDatos[r, 4] = totalHoras;
                         matrizDatos[r, 5] = primerItem.AsignaturaNombre ?? "";
@@ -468,7 +475,7 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                     // 6. Volcar Datos en una sola operación
                     startCell = ws.Cells[3, 1];
                     endCell = ws.Cells[3 + filasTotales - 1, columnasTotales];
-                    
+
                     if (startCell == null || endCell == null)
                         throw new InvalidOperationException("No se pudo definir el rango de datos en Excel. Verifique que la hoja tenga suficientes filas y columnas disponibles.");
 
@@ -504,8 +511,8 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                     finally
                     {
                         if (horasFormatRange != null) { try { Marshal.ReleaseComObject(horasFormatRange); } catch { } horasFormatRange = null; }
-                        if (horasFmtC2 != null)       { try { Marshal.ReleaseComObject(horasFmtC2); } catch { } horasFmtC2 = null; }
-                        if (horasFmtC1 != null)       { try { Marshal.ReleaseComObject(horasFmtC1); } catch { } horasFmtC1 = null; }
+                        if (horasFmtC2 != null) { try { Marshal.ReleaseComObject(horasFmtC2); } catch { } horasFmtC2 = null; }
+                        if (horasFmtC1 != null) { try { Marshal.ReleaseComObject(horasFmtC1); } catch { } horasFmtC1 = null; }
                     }
 
                     // Formatear Fechas (Col Fecha Inicio y Fecha Final)
@@ -523,8 +530,8 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                     finally
                     {
                         if (dateFormatRange != null) { try { Marshal.ReleaseComObject(dateFormatRange); } catch { } dateFormatRange = null; }
-                        if (dateFmtC2 != null)       { try { Marshal.ReleaseComObject(dateFmtC2); } catch { } dateFmtC2 = null; }
-                        if (dateFmtC1 != null)       { try { Marshal.ReleaseComObject(dateFmtC1); } catch { } dateFmtC1 = null; }
+                        if (dateFmtC2 != null) { try { Marshal.ReleaseComObject(dateFmtC2); } catch { } dateFmtC2 = null; }
+                        if (dateFmtC1 != null) { try { Marshal.ReleaseComObject(dateFmtC1); } catch { } dateFmtC1 = null; }
                     }
 
                     // Formatear SubTotal
@@ -542,8 +549,8 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                     finally
                     {
                         if (subtotalFormatRange != null) { try { Marshal.ReleaseComObject(subtotalFormatRange); } catch { } subtotalFormatRange = null; }
-                        if (subFmtC2 != null)            { try { Marshal.ReleaseComObject(subFmtC2); } catch { } subFmtC2 = null; }
-                        if (subFmtC1 != null)            { try { Marshal.ReleaseComObject(subFmtC1); } catch { } subFmtC1 = null; }
+                        if (subFmtC2 != null) { try { Marshal.ReleaseComObject(subFmtC2); } catch { } subFmtC2 = null; }
+                        if (subFmtC1 != null) { try { Marshal.ReleaseComObject(subFmtC1); } catch { } subFmtC1 = null; }
                     }
 
                     // Colores (Festivos y Presenciales)
@@ -561,7 +568,7 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                         else if (esPresencial)
                         {
                             AplicarColorColumna(ws, colBase + i, filasTotales, 0xE0E0E0);
-                            
+
                             dynamic headerCell = null;
                             dynamic headerInterior = null;
                             try
@@ -619,10 +626,10 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                     }
                     finally
                     {
-                        if (borders != null)     { try { Marshal.ReleaseComObject(borders); } catch { } borders = null; }
+                        if (borders != null) { try { Marshal.ReleaseComObject(borders); } catch { } borders = null; }
                         if (borderRange != null) { try { Marshal.ReleaseComObject(borderRange); } catch { } borderRange = null; }
-                        if (borderC2 != null)    { try { Marshal.ReleaseComObject(borderC2); } catch { } borderC2 = null; }
-                        if (borderC1 != null)    { try { Marshal.ReleaseComObject(borderC1); } catch { } borderC1 = null; }
+                        if (borderC2 != null) { try { Marshal.ReleaseComObject(borderC2); } catch { } borderC2 = null; }
+                        if (borderC1 != null) { try { Marshal.ReleaseComObject(borderC1); } catch { } borderC1 = null; }
                     }
 
                     try
@@ -655,41 +662,41 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
             finally
             {
                 // Liberar en orden inverso (hijos primero, padres después)
-                if (col8 != null)          { try { Marshal.ReleaseComObject(col8); } catch { } }
-                if (col7 != null)          { try { Marshal.ReleaseComObject(col7); } catch { } }
-                if (col6 != null)          { try { Marshal.ReleaseComObject(col6); } catch { } }
-                if (col5 != null)          { try { Marshal.ReleaseComObject(col5); } catch { } }
-                if (col2 != null)          { try { Marshal.ReleaseComObject(col2); } catch { } }
-                if (colAll != null)        { try { Marshal.ReleaseComObject(colAll); } catch { } }
-                if (borders != null)       { try { Marshal.ReleaseComObject(borders); } catch { } }
-                if (borderRange != null)   { try { Marshal.ReleaseComObject(borderRange); } catch { } }
-                if (borderC2 != null)      { try { Marshal.ReleaseComObject(borderC2); } catch { } }
-                if (borderC1 != null)      { try { Marshal.ReleaseComObject(borderC1); } catch { } }
+                if (col8 != null) { try { Marshal.ReleaseComObject(col8); } catch { } }
+                if (col7 != null) { try { Marshal.ReleaseComObject(col7); } catch { } }
+                if (col6 != null) { try { Marshal.ReleaseComObject(col6); } catch { } }
+                if (col5 != null) { try { Marshal.ReleaseComObject(col5); } catch { } }
+                if (col2 != null) { try { Marshal.ReleaseComObject(col2); } catch { } }
+                if (colAll != null) { try { Marshal.ReleaseComObject(colAll); } catch { } }
+                if (borders != null) { try { Marshal.ReleaseComObject(borders); } catch { } }
+                if (borderRange != null) { try { Marshal.ReleaseComObject(borderRange); } catch { } }
+                if (borderC2 != null) { try { Marshal.ReleaseComObject(borderC2); } catch { } }
+                if (borderC1 != null) { try { Marshal.ReleaseComObject(borderC1); } catch { } }
                 if (subtotalFormatRange != null) { try { Marshal.ReleaseComObject(subtotalFormatRange); } catch { } }
-                if (subFmtC2 != null)      { try { Marshal.ReleaseComObject(subFmtC2); } catch { } }
-                if (subFmtC1 != null)      { try { Marshal.ReleaseComObject(subFmtC1); } catch { } }
-                if (dateFormatRange != null)     { try { Marshal.ReleaseComObject(dateFormatRange); } catch { } }
-                if (dateFmtC2 != null)     { try { Marshal.ReleaseComObject(dateFmtC2); } catch { } }
-                if (dateFmtC1 != null)     { try { Marshal.ReleaseComObject(dateFmtC1); } catch { } }
-                if (horasFormatRange != null)    { try { Marshal.ReleaseComObject(horasFormatRange); } catch { } }
-                if (horasFmtC2 != null)    { try { Marshal.ReleaseComObject(horasFmtC2); } catch { } }
-                if (horasFmtC1 != null)    { try { Marshal.ReleaseComObject(horasFmtC1); } catch { } }
-                if (dataRange != null)     { try { Marshal.ReleaseComObject(dataRange); } catch { } }
-                if (endCell != null)       { try { Marshal.ReleaseComObject(endCell); } catch { } }
-                if (startCell != null)     { try { Marshal.ReleaseComObject(startCell); } catch { } }
-                if (fontRow2 != null)      { try { Marshal.ReleaseComObject(fontRow2); } catch { } }
-                if (fontRow1 != null)      { try { Marshal.ReleaseComObject(fontRow1); } catch { } }
-                if (row2 != null)          { try { Marshal.ReleaseComObject(row2); } catch { } }
-                if (row1 != null)          { try { Marshal.ReleaseComObject(row1); } catch { } }
+                if (subFmtC2 != null) { try { Marshal.ReleaseComObject(subFmtC2); } catch { } }
+                if (subFmtC1 != null) { try { Marshal.ReleaseComObject(subFmtC1); } catch { } }
+                if (dateFormatRange != null) { try { Marshal.ReleaseComObject(dateFormatRange); } catch { } }
+                if (dateFmtC2 != null) { try { Marshal.ReleaseComObject(dateFmtC2); } catch { } }
+                if (dateFmtC1 != null) { try { Marshal.ReleaseComObject(dateFmtC1); } catch { } }
+                if (horasFormatRange != null) { try { Marshal.ReleaseComObject(horasFormatRange); } catch { } }
+                if (horasFmtC2 != null) { try { Marshal.ReleaseComObject(horasFmtC2); } catch { } }
+                if (horasFmtC1 != null) { try { Marshal.ReleaseComObject(horasFmtC1); } catch { } }
+                if (dataRange != null) { try { Marshal.ReleaseComObject(dataRange); } catch { } }
+                if (endCell != null) { try { Marshal.ReleaseComObject(endCell); } catch { } }
+                if (startCell != null) { try { Marshal.ReleaseComObject(startCell); } catch { } }
+                if (fontRow2 != null) { try { Marshal.ReleaseComObject(fontRow2); } catch { } }
+                if (fontRow1 != null) { try { Marshal.ReleaseComObject(fontRow1); } catch { } }
+                if (row2 != null) { try { Marshal.ReleaseComObject(row2); } catch { } }
+                if (row1 != null) { try { Marshal.ReleaseComObject(row1); } catch { } }
                 if (subtotalHeaderCell != null) { try { Marshal.ReleaseComObject(subtotalHeaderCell); } catch { } }
-                if (rangeDias != null)     { try { Marshal.ReleaseComObject(rangeDias); } catch { } }
-                if (rangeFechas != null)   { try { Marshal.ReleaseComObject(rangeFechas); } catch { } }
-                if (tituloFont != null)    { try { Marshal.ReleaseComObject(tituloFont); } catch { } }
-                if (rangeTitulo != null)   { try { Marshal.ReleaseComObject(rangeTitulo); } catch { } }
-                if (tituloC2 != null)      { try { Marshal.ReleaseComObject(tituloC2); } catch { } }
-                if (tituloC1 != null)      { try { Marshal.ReleaseComObject(tituloC1); } catch { } }
-                if (allCells != null)      { try { Marshal.ReleaseComObject(allCells); } catch { } }
-                if (ws != null)            { try { Marshal.ReleaseComObject(ws); } catch { } }
+                if (rangeDias != null) { try { Marshal.ReleaseComObject(rangeDias); } catch { } }
+                if (rangeFechas != null) { try { Marshal.ReleaseComObject(rangeFechas); } catch { } }
+                if (tituloFont != null) { try { Marshal.ReleaseComObject(tituloFont); } catch { } }
+                if (rangeTitulo != null) { try { Marshal.ReleaseComObject(rangeTitulo); } catch { } }
+                if (tituloC2 != null) { try { Marshal.ReleaseComObject(tituloC2); } catch { } }
+                if (tituloC1 != null) { try { Marshal.ReleaseComObject(tituloC1); } catch { } }
+                if (allCells != null) { try { Marshal.ReleaseComObject(allCells); } catch { } }
+                if (ws != null) { try { Marshal.ReleaseComObject(ws); } catch { } }
             }
         }
 
@@ -728,10 +735,10 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
             }
             finally
             {
-                if (interior != null)    { try { Marshal.ReleaseComObject(interior); } catch { } }
+                if (interior != null) { try { Marshal.ReleaseComObject(interior); } catch { } }
                 if (rangeColumn != null) { try { Marshal.ReleaseComObject(rangeColumn); } catch { } }
-                if (cellBottom != null)  { try { Marshal.ReleaseComObject(cellBottom); } catch { } }
-                if (cellTop != null)     { try { Marshal.ReleaseComObject(cellTop); } catch { } }
+                if (cellBottom != null) { try { Marshal.ReleaseComObject(cellBottom); } catch { } }
+                if (cellTop != null) { try { Marshal.ReleaseComObject(cellTop); } catch { } }
             }
         }
 
@@ -869,6 +876,44 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Decide el prefijo de aviso del título para la hoja exportada.
+        /// En Producción (<paramref name="esModoAg"/> en <c>false</c>) sin corrida de referencia
+        /// (<paramref name="esperado"/> nulo) devuelve <c>null</c> para omitir el aviso y el resalte amarillo (Fase 2717).
+        /// </summary>
+        /// <param name="marcarBannerParcial">Bandera emitida por <see cref="ValidarCuadre"/> indicando cuadre parcial o sin referencia.</param>
+        /// <param name="esperado">Cuadre de referencia de la corrida, o <c>null</c> cuando no existe corrida asociada.</param>
+        /// <param name="esModoAg"><c>true</c> si la exportación se realiza en MODO AG; <c>false</c> en Producción.</param>
+        /// <param name="sesiones">Cantidad de sesiones exportadas.</param>
+        /// <param name="horas">Total de horas exportadas (formateadas con <see cref="CultureInfo.InvariantCulture"/>).</param>
+        /// <param name="vacantes">Cantidad de sesiones vacantes exportadas.</param>
+        /// <returns>Texto del prefijo de aviso o <c>null</c> si no corresponde emitir banner.</returns>
+        public static string ConstruirBannerCuadre(
+            bool marcarBannerParcial,
+            CuadreCorrida esperado,
+            bool esModoAg,
+            int sesiones,
+            double horas,
+            int vacantes)
+        {
+            if (!marcarBannerParcial)
+            {
+                return null;
+            }
+
+            if (esperado != null)
+            {
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[ALCANCE PARCIAL: {0} sesiones / {1:0.#} h / {2} vac]",
+                    sesiones,
+                    horas,
+                    vacantes);
+            }
+
+            return esModoAg ? "[SIN CONTROL DE CUADRE: totales no verificados]" : null;
         }
     }
 }

@@ -703,6 +703,116 @@ Las citas `walkthrough.md:NNNN` anteriores al corte apuntan al archivo monolitic
 | F2715 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `JornadaHorasFormatterTests.cs:117-244`, `SemestresExcelExporterTests.cs:236-260` |
 | F2716 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `_evidence/20261201-165812` (**2210/2210 PASS**), `REGISTRY.md` (`R-291..R-293` `closed`), `v1.6.4.56` |
 
+---
+
+## Ronda 623: Ocultar aviso de cuadre en MODO PRODUCCIÓN en `SemestresExcelExporter` (Fases 2717–2719)
+
+### Resumen de la Ronda
+- **Fase 2717:** Actualizado `SemestresExcelExporter.cs` (`using System.Globalization;`, parámetro opcional `AgModoDatos modo = null` en `Exportar`, método puro `ConstruirBannerCuadre` con `CultureInfo.InvariantCulture`, prefijo y fondo amarillo `0xC0FFFF` condicionados a `!string.IsNullOrEmpty(bannerParcialTexto)`, `ValidarCuadre` intacto) y `FormVerVinculaciones.cs:1959` pasando `_modo`.
+- **Fase 2718:** Añadidos 4 tests xUnit para `ConstruirBannerCuadre` en `SemestresExcelExporterTests.cs:261-323` (ejecución diferida por Paso 6).
+- **Fase 2719:** Creada nota `docs/articles/changes/2026-12-01-ocultar-banner-cuadre-produccion.md` y registrada fila `R-294` (`executing`) en `.agents/plans/REGISTRY.md`; gates `Build`/`Fast`/`Full` diferidos por restricción Paso 6.
+
+### Verificación de Principios (Ronda 623)
+
+| Fase | Comentarios acordes | Sin abstracción extra | Sin cambios adyacentes | Solución directa | Evidencia en Disco |
+|---|---|---|---|---|---|
+| F2717 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `SemestresExcelExporter.cs:3, 38-46, 77-85, 259-282, 881-917`, `FormVerVinculaciones.cs:1957-1960` |
+| F2718 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `SemestresExcelExporterTests.cs:261-323` |
+| F2719 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `docs/articles/changes/2026-12-01-ocultar-banner-cuadre-produccion.md`, `REGISTRY.md` (`R-294`); Paso 6: sin build/tests |
+
+---
+
+## Ronda 624: Eliminación de valor por defecto silencioso en `SemestresExcelExporter.Exportar` (Fase 2720)
+
+### Resumen de la Ronda
+- **Fase 2720:** Retirados los defaults `= null` de `CuadreCorrida esperado` y `AgModoDatos modo` en `SemestresExcelExporter.cs:37-46` (preservando la guarda defensiva `modo != null && modo.EsModoAg` en línea 78) y actualizado el XML doc más la nota `docs/articles/changes/2026-12-01-ocultar-banner-cuadre-produccion.md`. Verificado que `FormVerVinculaciones.cs:1960` es el único llamador de `SemestresExcelExporter.Exportar` en la solución y ya suministra los 7 argumentos.
+
+### Verificación de Principios (Ronda 624)
+
+| Fase | Comentarios acordes | Sin abstracción extra | Sin cambios adyacentes | Solución directa | Evidencia en Disco |
+|---|---|---|---|---|---|
+| F2720 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `SemestresExcelExporter.cs:37-46`, `docs/articles/changes/2026-12-01-ocultar-banner-cuadre-produccion.md`; Paso 6: sin build/tests |
+
+---
+
+## Ronda 625: Migración V86 (`CUPRO`, asignatura 308) y corrección de semilla (Fases 2721–2724)
+
+### Resumen de la Ronda
+- **Fase 2721:** Corregida errata en `ConversorPDF.XLL/Academic/Infrastructure/Persistence/Sql/usuarios.sql:339` (`Curso de Profundizacón` → `Curso de Profundización`). Creada `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs` (`IMigration, IMigrationTolerante`, `Version => 86`, `Aditiva => true`) con guardas `SqliteHelper.TablaExiste("asignaturas"/"programas")` y `programas.id = 1`, `transaction: transaction` nombrado en todas las llamadas Dapper (corrigiendo el 2.º argumento posicional del pseudocódigo), `ORDER BY CASE` priorizando `(1, 'X', 'CUPRO')` sobre `id = 308`, guarda `abreviatura == "CUPRO"` para normalización exclusiva de `nombre`, y conversión segura `Convert.ToInt64`/`as string`. Registrada en `ConversorPDF.XLL/Core/Helpers/SqliteHelper.cs:387` y `ConversorPDF.XLL/ConversorPDF.XLL.csproj:784`.
+- **Fase 2722:** Creada `ConversorPDF.Tests/Academic/Infrastructure/Persistence/Migrations/MigrationV86Tests.cs` con los 5 casos xUnit + SQLite `:memory:` (`PRAGMA foreign_keys = ON`, `BeEquivalentTo`).
+- **Fase 2723:** Implementación verificada estáticamente contra los 5 casos (ejecución `-Mode Fast -Filter "FullyQualifiedName~MigrationV86"` diferida por Paso 6).
+- **Fase 2724:** Creada nota `docs/articles/changes/2026-12-01-migracion-asignatura-cupo.md` y registrada fila `R-296` (`executing`) en `.agents/plans/REGISTRY.md`; gates `Build`/`Fast`/`Full` diferidos por restricción Paso 6.
+
+### Verificación de Principios (Ronda 625)
+
+| Fase | Comentarios acordes | Sin abstracción extra | Sin cambios adyacentes | Solución directa | Evidencia en Disco |
+|---|---|---|---|---|---|
+| F2721 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `usuarios.sql:339`, `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs:1-155`, `SqliteHelper.cs:386-387`, `ConversorPDF.XLL.csproj:783-784` |
+| F2722 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `MigrationV86Tests.cs:1-297` |
+| F2723 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs:40-154`; Paso 6: sin build/tests |
+| F2724 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `docs/articles/changes/2026-12-01-migracion-asignatura-cupo.md`, `REGISTRY.md` (`R-296`); Paso 6: sin build/tests |
+
+---
+
+## Ronda 626: Colisión de id en la siembra V86 (Fases 2725–2727)
+
+### Resumen de la Ronda
+- **Fase 2725:** En `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs:142-182` (y XML doc `:8-39`), cuando `id = 308` está ocupado por otra asignatura (`abreviatura != "CUPRO"`) y `CUPRO` no existe, ahora inserta `CUPRO` sin especificar `id` (autogenerado por `AUTOINCREMENT`) conservando intacta la fila `id = 308`. Actualizado Test 4 en `MigrationV86Tests.cs:89-154` verificando fila `308` intacta, total `2`, fila `CUPRO` con `id != 308` y doble ejecución idempotente.
+- **Fase 2726:** Añadido test `Up_WhenCupRoExistsWithDifferentIdAndTypo_ShouldNormalizeThatRowWithoutInserting308` en `MigrationV86Tests.cs:219-282` validando el escenario CRDT (`id = 999` normalizado, `totalCount == 1`, `count308 == 0`).
+- **Fase 2727:** Actualizada nota `docs/articles/changes/2026-12-01-migracion-asignatura-cupo.md` y registrada fila `R-297` (`executing`) en `.agents/plans/REGISTRY.md`; gates `Build`/`Fast`/`Full` diferidos bajo restricción Paso 6 (aclaración documental: `_evidence/20261201-165812` pertenece a Ronda 622 / `R-293`, no a Ronda 623).
+
+### Verificación de Principios (Ronda 626)
+
+| Fase | Comentarios acordes | Sin abstracción extra | Sin cambios adyacentes | Solución directa | Evidencia en Disco |
+|---|---|---|---|---|---|
+| F2725 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs:8-39, 142-182`, `MigrationV86Tests.cs:89-154`, `2026-12-01-migracion-asignatura-cupo.md` |
+| F2726 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `MigrationV86Tests.cs:219-282`, `2026-12-01-migracion-asignatura-cupo.md` |
+| F2727 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `2026-12-01-migracion-asignatura-cupo.md`, `REGISTRY.md` (`R-297`); Paso 6: sin build/tests |
+
+---
+
+## Ronda 627: Determinismo del id de respaldo (CRDT) en la siembra V86 (Fases 2728–2729)
+
+### Resumen de la Ronda
+- **Fase 2728:** En `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs:19, 70-154` (y XML doc `:8-41`), añadido `IdRespaldoDeterminista = 2000308` (positivo, compatible con filtros `IdAsignatura > 0` y seguro para convergencia CRDT en `asignaturas`, `SyncInitializer.cs:23`). `sqlBuscar` incluye `OR id = @IdRespaldo` con prioridad `CUPRO` → `308` → `2000308`, y la siembra queda unificada en un único `INSERT OR IGNORE` (asigna `308` cuando está libre y `2000308` cuando `308` está ocupado por otra materia; omite con warning si ambos están ocupados). Actualizado Test 4 en `MigrationV86Tests.cs:89-155` verificando `actualCupRo.Id.Should().Be(2000308)` y doble ejecución idempotente.
+- **Fase 2729:** Actualizado smoke SQL en `docs/articles/changes/2026-12-01-migracion-asignatura-cupo.md` y registrada fila `R-298` (`executing`) en `.agents/plans/REGISTRY.md`; gates `Build`/`Fast`/`Full` diferidos bajo restricción Paso 6 (nota factual: `_evidence/20261201-165812` es de Ronda 622 / `R-293`).
+
+### Verificación de Principios (Ronda 627)
+
+| Fase | Comentarios acordes | Sin abstracción extra | Sin cambios adyacentes | Solución directa | Evidencia en Disco |
+|---|---|---|---|---|---|
+| F2728 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs:8-41, 70-154`, `MigrationV86Tests.cs:89-155`, `2026-12-01-migracion-asignatura-cupo.md` |
+| F2729 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `2026-12-01-migracion-asignatura-cupo.md`, `REGISTRY.md` (`R-298`); Paso 6: sin build/tests |
+
+---
+
+## Ronda 628: El `catch` local anula el reintento del migrador (Fases 2730–2731)
+
+### Resumen de la Ronda
+- **Fase 2730:** En `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs:48-178` (y XML doc `:8-45`), retirado el `try/catch` global para delegar la tolerancia con reintento (`HUECO DE VERSIÓN`) a `SchemaMigrator.cs:171-186` vía `IMigrationTolerante.Aditiva = true`. `ExistenciaSql.Indeterminada` (`:53-57`) y `insertadas == 0` (`:148-153`, colisión doble en `308` y `2000308`) lanzan `InvalidOperationException`; los casos "no aplica" (`NoExiste`, `programas.id = 1` ausente) retornan limpio.
+- **Fase 2731:** Añadidos `Up_WhenFallbackIdOccupiedBut308Free_ShouldInsertWith308` (`:285-348`) y `Up_WhenBothIdsOccupiedAndNoCupRo_ShouldThrowWithoutInserting` (`:350-419`) en `MigrationV86Tests.cs` (8 tests xUnit totales) y actualizada nota `docs/articles/changes/2026-12-01-migracion-asignatura-cupo.md` + `REGISTRY.md` (`R-299`, `executing`); gate 2729 sigue diferido bajo Paso 6.
+
+### Verificación de Principios (Ronda 628)
+
+| Fase | Comentarios acordes | Sin abstracción extra | Sin cambios adyacentes | Solución directa | Evidencia en Disco |
+|---|---|---|---|---|---|
+| F2730 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `MigrationV86_SembrarAsignaturaCupoProfundizacion.cs:8-62, 148-178`, `2026-12-01-migracion-asignatura-cupo.md` |
+| F2731 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `MigrationV86Tests.cs:285-419`, `2026-12-01-migracion-asignatura-cupo.md`, `REGISTRY.md` (`R-299`); Paso 6: sin build/tests |
+
+---
+
+## Ronda 629: Cierre de V86 — cobertura `Indeterminada`, gates completos y release `1.6.4.57` (Fase 2732)
+
+### Resumen de la Ronda
+- **Fase 2732:** Añadido `Up_WhenSchemaCheckIndeterminate_ShouldThrow` en `MigrationV86Tests.cs:421-434` (conexión sin `Open()` para forzar `ExistenciaSql.Indeterminada` y verificar `InvalidOperationException` con `*Esquema indeterminado*`).
+- **Gates y Release (`v1.6.4.57`):** Gates seriales en verde: `Build` (`_evidence/20261201-201521`), `Fast` `MigrationV86` **9/9 PASS** (`_evidence/20261201-201544`), `Fast` `SemestresExcelExporter` **13/13 PASS** (`_evidence/20261201-201604`), `Full` **2223/2223 PASS** (`_evidence/20261201-201618`); actualizadas notas de cambio, selladas `R-294..R-300` en `.agents/plans/REGISTRY.md` y generado instalador `InstaladorConversorPDFv1.6.4.57.msi`.
+
+### Verificación de Principios (Ronda 629)
+
+| Fase | Comentarios acordes | Sin abstracción extra | Sin cambios adyacentes | Solución directa | Evidencia en Disco |
+|---|---|---|---|---|---|
+| F2732 | [X] Sí | [X] Sí | [X] Sí | [X] Sí | `MigrationV86Tests.cs:421-434`, `_evidence/20261201-201544` (**9/9**), `_evidence/20261201-201604` (**13/13**), `_evidence/20261201-201618` (**2223/2223 PASS**), `REGISTRY.md` (`R-294..R-300` `closed`), `v1.6.4.57` |
+
 
 
 
