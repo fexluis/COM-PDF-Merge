@@ -29,6 +29,7 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
         };
 
         private const int FILA_MAXIMA_PLANTILLA_DEFAULT = 234;
+        private const string GrupoSinAsignar = nameof(ValoresGrupo.Ninguno);
 
         private static readonly string[] RangosData = GenerarRangosData();
 
@@ -61,7 +62,13 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
         /// </summary>
         /// <param name="items">Lista de sesiones filtradas para exportar.</param>
         /// <param name="cacheTerceros">Diccionario de docentes consultado previamente para mejorar el rendimiento.</param>
-        public void Exportar(List<SesionListItem> items, Dictionary<string, Tercero> cacheTerceros, ConversorPDF.XLL.UI.ProgressManager progress = null)
+        /// <param name="rangosPresenciales">Calendario para clasificar las tutorías mixtas por fecha.</param>
+        /// <param name="progress">Indicador de progreso de la exportación.</param>
+        public void Exportar(
+            List<SesionListItem> items,
+            Dictionary<string, Tercero> cacheTerceros,
+            IReadOnlyList<(DateTime Inicio, DateTime Fin)> rangosPresenciales,
+            ConversorPDF.XLL.UI.ProgressManager progress = null)
         {
             if (items == null)
                 throw new ArgumentNullException(nameof(items));
@@ -71,6 +78,8 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
             _ultimosAvisos.Clear();
             UltimosBloquesReasignados = 0;
             UltimasFilasContinuacion = 0;
+
+            var sesionesPresenciales = ClasificarSesionesPresenciales(items, rangosPresenciales);
 
             dynamic ws = null;
             bool hojaDesprotegida = false; // Fase 734: Solo reproteger si la hoja fue desprotegida por el sistema
@@ -237,14 +246,7 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                         var bloquesGlobales = ViaticoBloque.AgruparConsecutivos(sesionesGlobalesDocente);
 
                         // 2. Obtener Asignaturas del Docente incluyendo la ventana de vinculación
-                        var asignaturas = grupoDocente
-                            .GroupBy(s => new { s.SedeCiudad, s.Subsede, s.AsignaturaNombre, s.Semestre, s.VinculacionFechaInicio, s.VinculacionFechaFin })
-                            .OrderBy(g => g.Key.SedeCiudad)
-                            .ThenBy(g => g.Key.Subsede )
-                            .ThenBy(g => RomanToInt(g.Key.Semestre ?? "0"))
-                            .ThenBy(g => g.Key.AsignaturaNombre)
-                            .Select(g => (IReadOnlyList<SesionListItem>)g.ToList())
-                            .ToList();
+                        var asignaturas = AgruparAsignaturas(grupoDocente);
 
                         if (asignaturas.Count == 0) continue;
 
@@ -278,6 +280,8 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
 
                             var sesiones = filaPlan.Asignatura;
                             var primera = sesiones.First();
+                            // Conserva el entero de ValoresGrupo para A–D/Ninguno y el texto normalizado para grupos fuera del enum.
+                            object grupoValor = ObtenerValorGrupoCelda(primera.Grupo);
 
                             string cedula = primera.CedulaTercero ?? string.Empty;
                             cacheTerceros.TryGetValue(cedula, out Tercero tercero);
@@ -304,10 +308,7 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                                 EscribirCelda(ws, filaExcel, ExcelColumnas.Nivel, primera.Nivel);
                                 // Fin Walkthrough
 
-                                int grupoNum = Enum.TryParse(primera.Grupo, true, out ValoresGrupo parsedGrupo)
-                                    ? (int)parsedGrupo
-                                    : (int)ValoresGrupo.Ninguno;
-                                EscribirCelda(ws, filaExcel, ExcelColumnas.Grupo, grupoNum);
+                                EscribirCelda(ws, filaExcel, ExcelColumnas.Grupo, grupoValor);
 
                                 EscribirFecha(ws, filaExcel, ExcelColumnas.FechaInicioVinculacion, primera.VinculacionFechaInicio);
                                 EscribirFecha(ws, filaExcel, ExcelColumnas.FechaFinVinculacion, primera.VinculacionFechaFin);
@@ -351,20 +352,7 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                                 EscribirCelda(ws, filaExcel, ExcelColumnas.Metodologia, primera.AsignaturaMetodologia );
                                 EscribirCelda(ws, filaExcel, ExcelColumnas.Nivel, primera.Nivel);
 
-                                int grupoNum = Enum.TryParse(primera.Grupo, true, out ValoresGrupo parsedGrupo)
-                                    ? (int)parsedGrupo
-                                    : (int)ValoresGrupo.Ninguno;
-                                EscribirCelda(ws, filaExcel, ExcelColumnas.Grupo, grupoNum);
-
-                                double totalHoras = Math.Round(sesiones.Sum(s => s.Horas), 1);
-                                int totalTutorias = sesiones.Count;
-                                int tutoriasPresencial = sesiones.Count(s => s.Viatica);
-                                int tutoriasVirtual = sesiones.Count(s => !s.Viatica);
-
-                                EscribirCelda(ws, filaExcel, ExcelColumnas.HorasAsignadasDocente1, totalHoras);
-                                EscribirCelda(ws, filaExcel, ExcelColumnas.NumTutorias, totalTutorias);
-                                EscribirCelda(ws, filaExcel, ExcelColumnas.NumTutoriasPresenciales, tutoriasPresencial);
-                                EscribirCelda(ws, filaExcel, ExcelColumnas.NumTutoriasVirtuales, tutoriasVirtual);
+                                EscribirCelda(ws, filaExcel, ExcelColumnas.Grupo, grupoValor);
 
                                 // ── SECCIÓN 2: DATOS DEL DOCENTE ───────────────────────
                                 EscribirCelda(ws, filaExcel, ExcelColumnas.Identificacion, tercero?.Cedula ?? cedula);
@@ -396,6 +384,13 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                                 string valorTarifaCatedra = requiereViatico ? "Tarifa A" : null;
                                 EscribirCelda(ws, filaExcel, ExcelColumnas.TarifaCatedra, valorTarifaCatedra);
                             }
+
+                            // Las métricas (L–O) se emiten una sola vez en la fila principal; las continuaciones las omiten.
+                            EscribirMetricas(
+                                (col, valor) => EscribirCelda(ws, filaExcel, col, valor),
+                                sesiones,
+                                sesionesPresenciales,
+                                esFilaDuplicada);
 
                             // ── SECCIÓN 4: COMISIONES (usar bloquesParaEstaFila ya calculado) ────
                             if (bloquesParaEstaFila.Count > 0)
@@ -673,6 +668,164 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Excel
                     : $"{sedeCiudad} ({subsede})";
             }
             return sedeCiudad ?? string.Empty;
+        }
+
+        internal static HashSet<SesionListItem> ClasificarSesionesPresenciales(
+            IEnumerable<SesionListItem> sesiones,
+            IReadOnlyList<(DateTime Inicio, DateTime Fin)> rangosPresenciales)
+        {
+            if (rangosPresenciales == null)
+                throw new ArgumentNullException(nameof(rangosPresenciales));
+
+            if (rangosPresenciales.Any(r => r.Inicio.Date > r.Fin.Date))
+                throw new InvalidOperationException("El calendario presencial contiene un rango inválido.");
+
+            return new HashSet<SesionListItem>(
+                sesiones.Where(s => EsTutoriaPresencial(s, rangosPresenciales)));
+        }
+
+        private static bool EsTutoriaPresencial(
+            SesionListItem sesion,
+            IReadOnlyList<(DateTime Inicio, DateTime Fin)> rangosPresenciales)
+        {
+            switch (ModalidadTutoriaCatalog.NormalizarTutoria(sesion.Modalidad))
+            {
+                case ModalidadTutoriaCatalog.Presencial:
+                    return true;
+                case ModalidadTutoriaCatalog.Plataforma:
+                    return false;
+                case ModalidadTutoriaCatalog.Mixta:
+                    if (rangosPresenciales.Count == 0)
+                        throw new InvalidOperationException(
+                            "Hay tutorías mixtas y el calendario presencial está vacío.");
+                    if (!sesion.FechaSesion.HasValue)
+                        throw new InvalidOperationException(
+                            $"La sesión mixta {sesion.IdSesion} carece de fecha.");
+
+                    var fecha = sesion.FechaSesion.Value.Date;
+                    return rangosPresenciales.Any(r => fecha >= r.Inicio.Date && fecha <= r.Fin.Date);
+                default:
+                    throw new InvalidOperationException(
+                        $"Modalidad '{sesion.Modalidad}' sin reconocer en la sesión {sesion.IdSesion}.");
+            }
+        }
+
+        /// <summary>
+        /// Calcula los conteos de columnas M (total), N (presenciales) y O (virtuales) para una asignatura
+        /// usando la clasificación previa por modalidad y calendario presencial.
+        /// </summary>
+        /// <param name="sesiones">Sesiones agrupadas de la asignatura.</param>
+        /// <param name="sesionesPresenciales">Conjunto de sesiones clasificadas como presenciales.</param>
+        /// <returns>Tupla (Total, Presenciales, Virtuales) con Total = Presenciales + Virtuales.</returns>
+        internal static (int Total, int Presenciales, int Virtuales) CalcularTutorias(
+            IReadOnlyList<SesionListItem> sesiones,
+            HashSet<SesionListItem> sesionesPresenciales)
+        {
+            int total = sesiones.Count;
+            int presenciales = sesiones.Count(sesionesPresenciales.Contains);
+            return (total, presenciales, total - presenciales);
+        }
+
+        /// <summary>
+        /// Escribe las métricas de horas y tutorías (columnas L–O) únicamente en la fila principal.
+        /// Las filas de continuación se omiten para no duplicar horas ni conteos M/N/O.
+        /// </summary>
+        /// <param name="escribir">Delegado de escritura por columna sobre la fila activa.</param>
+        /// <param name="sesiones">Sesiones agrupadas de la asignatura.</param>
+        /// <param name="sesionesPresenciales">Conjunto de sesiones clasificadas como presenciales.</param>
+        /// <param name="esFilaDuplicada">Indica si la fila actual es una fila de continuación.</param>
+        internal static void EscribirMetricas(
+            Action<ExcelColumnas, object> escribir,
+            IReadOnlyList<SesionListItem> sesiones,
+            HashSet<SesionListItem> sesionesPresenciales,
+            bool esFilaDuplicada)
+        {
+            if (esFilaDuplicada)
+            {
+                return;
+            }
+
+            var tutorias = CalcularTutorias(sesiones, sesionesPresenciales);
+            escribir(ExcelColumnas.HorasAsignadasDocente1, Math.Round(sesiones.Sum(s => s.Horas), 1));
+            escribir(ExcelColumnas.NumTutorias, tutorias.Total);
+            escribir(ExcelColumnas.NumTutoriasPresenciales, tutorias.Presenciales);
+            escribir(ExcelColumnas.NumTutoriasVirtuales, tutorias.Virtuales);
+        }
+
+        /// <summary>
+        /// Resuelve el valor a escribir en la columna K (Grupo) a partir de la clave canónica de <see cref="NormalizarGrupo"/>:
+        /// entero para valores del enum <see cref="ValoresGrupo"/> (incluyendo 0 para sin asignar) y texto normalizado para grupos fuera del enum.
+        /// </summary>
+        /// <param name="grupo">Texto crudo del grupo de la vinculación.</param>
+        /// <returns>Entero de <see cref="ValoresGrupo"/> o cadena normalizada en mayúsculas.</returns>
+        internal static object ObtenerValorGrupoCelda(string grupo)
+        {
+            string canonico = NormalizarGrupo(grupo);
+            if (canonico.IndexOf(',') < 0
+                && Enum.TryParse(canonico, false, out ValoresGrupo valor)
+                && Enum.IsDefined(typeof(ValoresGrupo), valor))
+            {
+                return (int)valor;
+            }
+
+            return canonico;
+        }
+
+        /// <summary>
+        /// Agrupa las sesiones de un docente por sede, programa, código y nombre de asignatura, semestre,
+        /// grupo canónico y ventana de vinculación, garantizando que asignaturas homónimas de programas distintos no colapsen.
+        /// </summary>
+        /// <param name="sesionesDocente">Sesiones pertenecientes a un mismo docente.</param>
+        /// <returns>Lista ordenada de grupos de sesiones por asignatura.</returns>
+        internal static List<IReadOnlyList<SesionListItem>> AgruparAsignaturas(
+            IEnumerable<SesionListItem> sesionesDocente)
+        {
+            return sesionesDocente
+                .GroupBy(s => new
+                {
+                    s.SedeCiudad,
+                    s.Subsede,
+                    s.IdPrograma,
+                    s.AsignaturaCodMateria,
+                    s.AsignaturaNombre,
+                    s.Semestre,
+                    Grupo = NormalizarGrupo(s.Grupo),
+                    s.VinculacionFechaInicio,
+                    s.VinculacionFechaFin
+                })
+                .OrderBy(g => g.Key.SedeCiudad)
+                .ThenBy(g => g.Key.Subsede)
+                .ThenBy(g => RomanToInt(g.Key.Semestre ?? "0"))
+                .ThenBy(g => g.Key.AsignaturaNombre)
+                .ThenBy(g => g.Key.IdPrograma)
+                .ThenBy(g => g.Key.AsignaturaCodMateria, StringComparer.Ordinal)
+                .ThenBy(g => g.Key.Grupo, StringComparer.Ordinal)
+                .Select(g => (IReadOnlyList<SesionListItem>)g.ToList())
+                .ToList();
+        }
+
+        /// <summary>
+        /// Devuelve la representación canónica única del grupo, compartida por la clave de agrupación y por la columna K.
+        /// Valores nulos, vacíos o en blanco se colapsan a <see cref="GrupoSinAsignar"/> (<c>"Ninguno"</c>).
+        /// </summary>
+        /// <param name="grupo">Texto crudo del grupo de la vinculación.</param>
+        /// <returns>Nombre canónico del enum <see cref="ValoresGrupo"/> o texto normalizado en mayúsculas.</returns>
+        internal static string NormalizarGrupo(string grupo)
+        {
+            if (TryObtenerGrupo(grupo, out ValoresGrupo grupoValido))
+            {
+                return grupoValido.ToString();
+            }
+
+            string texto = (grupo ?? string.Empty).Trim().ToUpperInvariant();
+            return texto.Length == 0 ? GrupoSinAsignar : texto;
+        }
+
+        private static bool TryObtenerGrupo(string grupo, out ValoresGrupo grupoValido)
+        {
+            return Enum.TryParse(grupo, true, out grupoValido)
+                && grupo.IndexOf(',') < 0
+                && Enum.IsDefined(typeof(ValoresGrupo), grupoValido);
         }
 
         private static int RomanToInt(string roman)

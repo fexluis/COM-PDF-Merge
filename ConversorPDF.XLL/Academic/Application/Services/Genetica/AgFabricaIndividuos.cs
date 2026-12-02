@@ -133,6 +133,15 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
 
             foreach (var aula in gruposAula)
             {
+                // Fase 2768: Si el aula del alcance no tiene asignaturas elegibles (p. ej. todas excluidas por catálogo),
+                // emitir cero genes en lugar de expandir el semestre completo en silencio.
+                if (aula != null && contexto.AulasSinAsignaturasElegibles.Contains(aula.Id))
+                {
+                    LoggerHelper.WarningLimitado($"AulaSinElegibles|{contexto.IdCorrida}|{aula.Id}",
+                        $"[Fabrica] Aula {aula.Id} ({aula.AulaRef}) sin asignaturas elegibles: cero genes (excluidas por catálogo).");
+                    continue;
+                }
+
                 string semAulaRom = AgFormatoAsignatura.SemestreRomano(SemestreDeAula(aula));
                 int idProgAula = ProgramaDeAula(aula);
 

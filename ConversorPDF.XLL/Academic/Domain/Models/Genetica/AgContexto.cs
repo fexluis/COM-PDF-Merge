@@ -119,6 +119,72 @@ namespace ConversorPDF.XLL.Academic.Domain.Models.Genetica
         public List<Programa> Programas { get; set; }
         public List<Sede> Sedes { get; set; }
         public List<AgAulaAsignatura> AulaAsignaturas { get; set; }
+
+        /// <summary>
+        /// Identificadores de aulas del alcance que quedaron sin asignaturas elegibles (p. ej. todas excluidas
+        /// por catálogo en V88). Impide que <see cref="AgFabricaIndividuos"/> expanda el semestre completo en silencio
+        /// cuando falta manifiesto (Fase 2768).
+        /// </summary>
+        public HashSet<int> AulasSinAsignaturasElegibles { get; } = new HashSet<int>();
+
+        /// <summary>
+        /// Abreviaturas de asignaturas excluidas por catálogo (V88) vinculadas a cada aula del alcance (Fase 2763).
+        /// Permite informar al usuario qué asignaturas causaron la omisión de un aula sin relaciones elegibles.
+        /// </summary>
+        public Dictionary<int, List<string>> AsignaturasExcluidasPorAula { get; } = new Dictionary<int, List<string>>();
+
+        /// <summary>
+        /// Registra una abreviatura de asignatura excluida asociada a un aula del alcance (Fase 2763).
+        /// </summary>
+        public void RegistrarAsignaturaExcluidaAula(int idAula, string abreviatura)
+        {
+            if (idAula <= 0 || string.IsNullOrWhiteSpace(abreviatura))
+            {
+                return;
+            }
+
+            if (!AsignaturasExcluidasPorAula.TryGetValue(idAula, out var lista))
+            {
+                lista = new List<string>();
+                AsignaturasExcluidasPorAula[idAula] = lista;
+            }
+
+            string normalizada = abreviatura.Trim().ToUpperInvariant();
+            if (!lista.Contains(normalizada))
+            {
+                lista.Add(normalizada);
+            }
+        }
+
+        /// <summary>
+        /// Devuelve la lista deduplicada y ordenada de abreviaturas excluidas correspondientes a las aulas
+        /// omitidas sin asignaturas elegibles (Fase 2763).
+        /// </summary>
+        public string AsignaturasExcluidasAbandonadas(IEnumerable<int> idsAulas)
+        {
+            if (idsAulas == null)
+            {
+                return string.Empty;
+            }
+
+            var abrevs = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (int idAula in idsAulas)
+            {
+                if (AsignaturasExcluidasPorAula.TryGetValue(idAula, out var lista) && lista != null)
+                {
+                    foreach (var abrev in lista)
+                    {
+                        if (!string.IsNullOrWhiteSpace(abrev))
+                        {
+                            abrevs.Add(abrev);
+                        }
+                    }
+                }
+            }
+
+            return string.Join(", ", abrevs);
+        }
+
         public List<(DateTime Inicio, DateTime Fin)> Festivos { get; set; }
         public List<(DateTime Inicio, DateTime Fin)> Presenciales { get; set; }
 

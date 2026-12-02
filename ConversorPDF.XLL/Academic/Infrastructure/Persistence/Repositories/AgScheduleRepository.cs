@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.SQLite;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using ConversorPDF.XLL.Academic.Application.DTOs;
+using ConversorPDF.XLL.Academic.Application.Services.Genetica;
 using ConversorPDF.XLL.Academic.Domain.Enums;
 using ConversorPDF.XLL.Academic.Domain.Interfaces;
 using ConversorPDF.XLL.Academic.Domain.Models.Genetica;
@@ -142,7 +144,330 @@ ORDER BY id DESC";
             }
         }
 
-        public async Task<Result<long>> InsertAulaAsync(AgAula aula, CancellationToken ct)
+        /// <summary>
+        /// Consulta canónica de asignaturas elegibles para un aula con vista V88 (Fases 2762, 2765 y 2767).
+        /// Normaliza <c>a.semestre</c> con <c>UPPER(TRIM(...))</c> en coherencia con la vista <c>ag_asignaturas_excluidas</c>.
+        /// </summary>
+        private const string SqlAsignaturasElegibles = @"
+SELECT a.id FROM asignaturas a
+WHERE a.idprograma = @IdPrograma
+  AND (@Semestre = '' OR UPPER(TRIM(a.semestre)) = @Semestre
+       OR (@Arabigo <> '' AND UPPER(TRIM(a.semestre)) = @Arabigo))
+  AND (UPPER(TRIM(COALESCE(a.subunidad, ''))) = UPPER(TRIM(COALESCE(@Subunidad, ''))) OR a.subunidad = '' OR a.subunidad IS NULL)
+  AND NOT EXISTS (SELECT 1 FROM ag_asignaturas_excluidas e WHERE e.id = a.id)
+ORDER BY a.id;";
+
+        /// <summary>
+        /// Variante de respaldo de <see cref="SqlAsignaturasElegibles"/> cuando falta la vista V88 pero existe la tabla
+        /// <c>ag_exclusion_asignatura</c> + <c>programas</c>: preserva la misma semántica de exclusión (Fase 2783).
+        /// </summary>
+        private const string SqlAsignaturasElegiblesConTabla = @"
+SELECT a.id FROM asignaturas a
+WHERE a.idprograma = @IdPrograma
+  AND (@Semestre = '' OR UPPER(TRIM(a.semestre)) = @Semestre
+       OR (@Arabigo <> '' AND UPPER(TRIM(a.semestre)) = @Arabigo))
+  AND (UPPER(TRIM(COALESCE(a.subunidad, ''))) = UPPER(TRIM(COALESCE(@Subunidad, ''))) OR a.subunidad = '' OR a.subunidad IS NULL)
+  AND NOT EXISTS (
+      SELECT 1
+      FROM ag_exclusion_asignatura e
+      JOIN programas p ON UPPER(TRIM(p.abreviatura)) = e.programa
+      WHERE p.id = a.idprograma
+        AND e.abreviatura = UPPER(TRIM(a.abreviatura))
+        AND e.semestre = CASE UPPER(TRIM(a.semestre))
+            WHEN '1' THEN 'I' WHEN '2' THEN 'II' WHEN '3' THEN 'III' WHEN '4' THEN 'IV'
+            WHEN '5' THEN 'V' WHEN '6' THEN 'VI' WHEN '7' THEN 'VII' WHEN '8' THEN 'VIII'
+            WHEN '9' THEN 'IX' WHEN '10' THEN 'X' WHEN '11' THEN 'XI' WHEN '12' THEN 'XII'
+            ELSE UPPER(TRIM(a.semestre)) END)
+ORDER BY a.id;";
+
+        /// <summary>
+        /// Variante de contingencia de <see cref="SqlAsignaturasElegibles"/> para vaults pre-V88 sin vista ni tabla de exclusión (Fase 2765).
+        /// </summary>
+        private const string SqlAsignaturasElegiblesSinVista = @"
+SELECT a.id FROM asignaturas a
+WHERE a.idprograma = @IdPrograma
+  AND (@Semestre = '' OR UPPER(TRIM(a.semestre)) = @Semestre
+       OR (@Arabigo <> '' AND UPPER(TRIM(a.semestre)) = @Arabigo))
+  AND (UPPER(TRIM(COALESCE(a.subunidad, ''))) = UPPER(TRIM(COALESCE(@Subunidad, ''))) OR a.subunidad = '' OR a.subunidad IS NULL)
+ORDER BY a.id;";
+
+        private static readonly HashSet<string> _vaultsSinVistaAvisados =
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        // Fases 2784, 2787 y 2792: caché positivo acotado a UNA entrada por vault, junto con la versión de
+        // esquema que la produjo para invalidarse ante DDL o restauración del vault en la misma ruta.
+        // Nunca cachea :memory: y nunca usa el negativo como atajo de lectura.
+        private static readonly Dictionary<string, (int SchemaVersion, bool Existe)> _cacheVistaExclusiones =
+            new Dictionary<string, (int, bool)>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// Verifica de forma tolerante si la vista <c>ag_asignaturas_excluidas</c> (V88) existe en la conexión activa
+        /// (Fases 2765, 2773, 2780, 2784 y 2787). Cachea únicamente el resultado positivo por clave
+        /// <c>{DataSource}|{schema_version}</c> (excluyendo <c>:memory:</c>), limpia el registro de aviso al detectarse
+        /// la vista tras una migración en caliente, y emite una advertencia única por vault cuando está ausente.
+        /// </summary>
+        /// <param name="db">Conexión SQLite abierta.</param>
+        /// <param name="trans">Transacción activa opcional.</param>
+        /// <returns><c>true</c> si <c>ag_asignaturas_excluidas</c> existe; <c>false</c> en caso contrario.</returns>
+        internal static bool TieneVistaExclusiones(IDbConnection db, IDbTransaction trans = null)
+        {
+            if (db == null || db.State != ConnectionState.Open)
+            {
+                return false;
+            }
+
+            string dataSource = (db as SQLiteConnection)?.DataSource;
+            bool esCacheable = !string.IsNullOrWhiteSpace(dataSource)
+                && !string.Equals(dataSource, ":memory:", StringComparison.OrdinalIgnoreCase);
+            string claveVault = string.IsNullOrWhiteSpace(dataSource) ? "sin-datasource" : dataSource;
+            int schemaVersion = -1;
+
+            if (esCacheable)
+            {
+                try
+                {
+                    // Fase 2787 / Fase 2792: la versión de esquema invalida el caché ante DDL, restauración
+                    // del vault en la misma ruta o aplicación de V88 durante la sesión.
+                    schemaVersion = db.ExecuteScalar<int>("PRAGMA schema_version;", transaction: trans);
+                }
+                catch
+                {
+                    esCacheable = false;
+                }
+            }
+
+            if (esCacheable)
+            {
+                lock (_cacheVistaExclusiones)
+                {
+                    // Fase 2792: una única entrada por vault; el negativo nunca ataja la lectura.
+                    if (_cacheVistaExclusiones.TryGetValue(claveVault, out var entrada)
+                        && entrada.SchemaVersion == schemaVersion && entrada.Existe)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            try
+            {
+                bool existe = db.ExecuteScalar<int>(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('view', 'table') AND name = 'ag_asignaturas_excluidas';",
+                    transaction: trans) > 0;
+                if (existe)
+                {
+                    if (esCacheable)
+                    {
+                        lock (_cacheVistaExclusiones)
+                        {
+                            // Fase 2792: sobrescribe la entrada del vault; no acumula una por versión de esquema.
+                            _cacheVistaExclusiones[claveVault] = (schemaVersion, existe);
+                        }
+                    }
+                    lock (_vaultsSinVistaAvisados)
+                    {
+                        _vaultsSinVistaAvisados.Remove(claveVault);
+                    }
+                }
+                else
+                {
+                    bool emitir;
+                    lock (_vaultsSinVistaAvisados)
+                    {
+                        emitir = _vaultsSinVistaAvisados.Add(claveVault);
+                    }
+                    if (emitir)
+                    {
+                        LoggerHelper.Warning(
+                            $"[AgScheduleRepository] V88 ausente en '{claveVault}': vista ag_asignaturas_excluidas no encontrada " +
+                            "(se aplicará respaldo por tablas base si existen). Ejecute la migración al reiniciar.");
+                    }
+                }
+                return existe;
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.WarningLimitado("TieneVistaExclusiones",
+                    $"[AgScheduleRepository] No se pudo verificar la vista ag_asignaturas_excluidas: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Verifica si existen las tablas base (<c>ag_exclusion_asignatura</c>, <c>programas</c> y <c>asignaturas</c>)
+        /// y las columnas requeridas (<c>programas.abreviatura</c>, <c>asignaturas.abreviatura</c> y
+        /// <c>asignaturas.semestre</c>) necesarias para evaluar exclusiones sin la vista V88 (Fases 2783 y 2788).
+        /// </summary>
+        internal static bool TieneTablaExclusiones(IDbConnection db, IDbTransaction trans = null)
+        {
+            if (db == null || db.State != ConnectionState.Open)
+            {
+                return false;
+            }
+
+            if (SqliteHelper.TablaExiste(db, "ag_exclusion_asignatura", trans) != ExistenciaSql.Existe
+                || SqliteHelper.TablaExiste(db, "programas", trans) != ExistenciaSql.Existe
+                || SqliteHelper.TablaExiste(db, "asignaturas", trans) != ExistenciaSql.Existe)
+            {
+                return false;
+            }
+
+            try
+            {
+                // Fase 2788: Validar contrato de columnas antes de construir el respaldo SQL sobre tablas base.
+                const string sqlColumnas = @"
+SELECT (SELECT COUNT(*) FROM pragma_table_info('programas')   WHERE name = 'abreviatura')
+     + (SELECT COUNT(*) FROM pragma_table_info('asignaturas') WHERE name IN ('abreviatura', 'semestre'));";
+                return db.ExecuteScalar<int>(sqlColumnas, transaction: trans) == 3;
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.WarningLimitado("TieneTablaExclusiones",
+                    $"[AgScheduleRepository] No se pudo validar columnas de exclusión en tablas base: {ex.Message}");
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Resuelve una única vez el modo de evaluación de exclusiones para la operación actual
+        /// (Fases 2789 y 2791).
+        /// </summary>
+        internal static AgModoExclusion ResolverModoExclusion(IDbConnection db, IDbTransaction trans = null)
+        {
+            if (TieneVistaExclusiones(db, trans))
+            {
+                return AgModoExclusion.Vista;
+            }
+
+            if (TieneTablaExclusiones(db, trans))
+            {
+                return AgModoExclusion.TablasBase;
+            }
+
+            // Fase 2791: distinguir "no hay exclusiones" de "no se pudieron evaluar". Sin este diagnóstico la
+            // garantía de exclusión desaparece en silencio cuando el catálogo no cumple el contrato de columnas
+            // (programas.abreviatura / asignaturas.abreviatura+semestre) o el esquema queda indeterminado.
+            if (db != null && db.State == ConnectionState.Open
+                && SqliteHelper.TablaExiste(db, "ag_exclusion_asignatura", trans) != ExistenciaSql.NoExiste)
+            {
+                LoggerHelper.WarningLimitado("AgModoExclusionSinRespaldo",
+                    "[AgScheduleRepository] ag_exclusion_asignatura presente pero el catálogo no permite evaluar " +
+                    "exclusiones (columnas programas.abreviatura / asignaturas.abreviatura+semestre ausentes o " +
+                    "esquema indeterminado). Las exclusiones NO se aplican en esta operación.");
+            }
+
+            return AgModoExclusion.SinExclusion;
+        }
+
+        /// <summary>
+        /// Resuelve el SQL de asignaturas elegibles usando la vista V88, el respaldo sobre tablas base
+        /// (<c>ag_exclusion_asignatura</c>) o sin filtro en vaults pre-V88. Retorna <see cref="string.Empty"/> si la
+        /// conexión está cerrada/indeterminada para evitar degradación silenciosa (Fases 2783, 2788 y 2789).
+        /// </summary>
+        private static string ResolverSqlAsignaturasElegibles(IDbConnection db, IDbTransaction trans)
+        {
+            if (db == null || db.State != ConnectionState.Open)
+            {
+                return string.Empty;
+            }
+
+            return ResolverSqlAsignaturasElegibles(ResolverModoExclusion(db, trans));
+        }
+
+        private static string ResolverSqlAsignaturasElegibles(AgModoExclusion modo)
+        {
+            if (modo == AgModoExclusion.Vista)
+            {
+                return SqlAsignaturasElegibles;
+            }
+
+            return modo == AgModoExclusion.TablasBase
+                ? SqlAsignaturasElegiblesConTabla
+                : SqlAsignaturasElegiblesSinVista;
+        }
+
+        /// <summary>
+        /// Construye la cláusula <c>AND NOT EXISTS (...)</c> de exclusión sobre una tabla/alias de <c>asignaturas</c>
+        /// a partir de un <see cref="AgModoExclusion"/> resuelto una sola vez por operación (Fases 2783 y 2789).
+        /// </summary>
+        internal static string ConstruirFiltroNoExcluidaPorTabla(AgModoExclusion modo, string aliasAsignatura)
+        {
+            if (modo == AgModoExclusion.Vista)
+            {
+                return $"\n  AND NOT EXISTS (SELECT 1 FROM ag_asignaturas_excluidas e WHERE e.id = {aliasAsignatura}.id)";
+            }
+
+            if (modo == AgModoExclusion.TablasBase)
+            {
+                return $@"
+  AND NOT EXISTS (
+      SELECT 1
+      FROM ag_exclusion_asignatura e
+      JOIN programas p ON UPPER(TRIM(p.abreviatura)) = e.programa
+      WHERE p.id = {aliasAsignatura}.idprograma
+        AND e.abreviatura = UPPER(TRIM({aliasAsignatura}.abreviatura))
+        AND e.semestre = CASE UPPER(TRIM({aliasAsignatura}.semestre))
+            WHEN '1' THEN 'I' WHEN '2' THEN 'II' WHEN '3' THEN 'III' WHEN '4' THEN 'IV'
+            WHEN '5' THEN 'V' WHEN '6' THEN 'VI' WHEN '7' THEN 'VII' WHEN '8' THEN 'VIII'
+            WHEN '9' THEN 'IX' WHEN '10' THEN 'X' WHEN '11' THEN 'XI' WHEN '12' THEN 'XII'
+            ELSE UPPER(TRIM({aliasAsignatura}.semestre)) END)";
+            }
+
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// Construye la cláusula <c>AND NOT EXISTS (...)</c> de exclusión a partir de una columna <c>id_asignatura</c>
+        /// y un <see cref="AgModoExclusion"/> ya resuelto (Fases 2783 y 2789).
+        /// </summary>
+        internal static string ConstruirFiltroNoExcluidaPorId(AgModoExclusion modo, string expresionIdAsignatura)
+        {
+            if (modo == AgModoExclusion.Vista)
+            {
+                return $"\n  AND NOT EXISTS (SELECT 1 FROM ag_asignaturas_excluidas e WHERE e.id = {expresionIdAsignatura})";
+            }
+
+            if (modo == AgModoExclusion.TablasBase)
+            {
+                return $@"
+  AND NOT EXISTS (
+      SELECT 1
+      FROM asignaturas ax
+      JOIN programas px ON px.id = ax.idprograma
+      JOIN ag_exclusion_asignatura ex
+          ON ex.programa = UPPER(TRIM(px.abreviatura))
+         AND ex.abreviatura = UPPER(TRIM(ax.abreviatura))
+         AND ex.semestre = CASE UPPER(TRIM(ax.semestre))
+             WHEN '1' THEN 'I' WHEN '2' THEN 'II' WHEN '3' THEN 'III' WHEN '4' THEN 'IV'
+             WHEN '5' THEN 'V' WHEN '6' THEN 'VI' WHEN '7' THEN 'VII' WHEN '8' THEN 'VIII'
+             WHEN '9' THEN 'IX' WHEN '10' THEN 'X' WHEN '11' THEN 'XI' WHEN '12' THEN 'XII'
+             ELSE UPPER(TRIM(ax.semestre)) END
+      WHERE ax.id = {expresionIdAsignatura})";
+            }
+
+            return string.Empty;
+        }
+
+        private static string NormalizarSemestreCandidatas(string semestre)
+        {
+            if (string.IsNullOrWhiteSpace(semestre))
+            {
+                return string.Empty;
+            }
+
+            string romano = AgFormatoAsignatura.SemestreRomano(semestre);
+            return string.Equals(romano, "SIN ASIGNAR", StringComparison.OrdinalIgnoreCase)
+                ? string.Empty
+                : romano;
+        }
+
+        public Task<Result<long>> InsertAulaAsync(AgAula aula, CancellationToken ct)
+            => InsertAulaInternaAsync(aula, asociarAsignaturas: false, ct: ct);
+
+        public Task<Result<long>> InsertAulaConAsignaturasAsync(AgAula aula, CancellationToken ct)
+            => InsertAulaInternaAsync(aula, asociarAsignaturas: true, ct: ct);
+
+        private async Task<Result<long>> InsertAulaInternaAsync(AgAula aula, bool asociarAsignaturas, CancellationToken ct)
         {
             if (aula == null) return Result.Failure<long>("Aula nula");
             try
@@ -156,7 +481,38 @@ INSERT INTO ag_aula (idsede, idperiodo, idprograma, codigo, nombre, capacidad, t
 VALUES (@IdSede, @IdPeriodo, @IdPrograma, @Codigo, @Nombre, @Capacidad, @TipoAula, @EsVirtual, @Estado, @CaracteristicasJson, @Semestre, @Grupo, @ModalidadVinculacion, @FechaInicio, @FechaFin, @SemestreInicio, @SemestreFin, @VentanaOrigen, @AulaRef, @Subunidad, @Jornada, @HorasDia, @DiasVentana);
 SELECT last_insert_rowid();";
 
-                    long id = await db.ExecuteScalarAsync<long>(new CommandDefinition(sql, aula, cancellationToken: ct));
+                    long id;
+                    using (var trans = db.BeginTransaction())
+                    {
+                        var idAsignaturas = new List<int>();
+                        if (asociarAsignaturas)
+                        {
+                            string sqlCandidatas = ResolverSqlAsignaturasElegibles(db, trans);
+                            if (string.IsNullOrEmpty(sqlCandidatas))
+                            {
+                                trans.Rollback();
+                                return Result.Failure<long>("Conexión cerrada o indeterminada al resolver exclusiones del AG.");
+                            }
+                            var semestre = NormalizarSemestreCandidatas(aula.Semestre);
+                            idAsignaturas = (await db.QueryAsync<int>(new CommandDefinition(sqlCandidatas,
+                                new { aula.IdPrograma, Semestre = semestre, Arabigo = AgFormatoAsignatura.SemestreArabigo(semestre), aula.Subunidad },
+                                trans, cancellationToken: ct))).ToList();
+                            if (idAsignaturas.Count == 0)
+                            {
+                                trans.Rollback();
+                                return Result.Failure<long>("El aula no tiene asignaturas elegibles para el AG.");
+                            }
+                        }
+
+                        id = await db.ExecuteScalarAsync<long>(new CommandDefinition(sql, aula, trans, cancellationToken: ct));
+                        foreach (int idAsignatura in idAsignaturas)
+                        {
+                            await db.ExecuteAsync(new CommandDefinition(SqlInsertarAulaAsignatura,
+                                new { idAula = id, idAsignatura, subunidad = aula.Subunidad }, trans, cancellationToken: ct));
+                        }
+                        ct.ThrowIfCancellationRequested();
+                        trans.Commit();
+                    }
                     aula.Id = (int)id;
                     NotifyMarkDirty();
                     return Result.Success(id);
@@ -173,6 +529,330 @@ SELECT last_insert_rowid();";
             }
         }
 
+        private sealed class AulaIdentidadRow
+        {
+            public int Id { get; set; }
+            public string Subunidad { get; set; }
+        }
+
+        /// <summary>
+        /// Materializa o actualiza de forma idempotente un aula en <c>ag_aula</c> a partir de su clave natural
+        /// <c>(aula_ref, subunidad)</c> normalizada con <see cref="AgSubunidadKey.NormalizarSubunidad"/> dentro de una única
+        /// transacción (Fases 2734, 2739, 2741 y 2744).
+        /// </summary>
+        /// <param name="aula">Entidad <see cref="AgAula"/> con <c>AulaRef</c> no vacío y <c>Subunidad</c> resuelta.</param>
+        /// <param name="ct">Token de cancelación.</param>
+        /// <returns><see cref="Result{T}"/> con el identificador <c>id</c> persistido en <c>ag_aula</c>.</returns>
+        public Task<Result<int>> EnsureAulaByRefAsync(AgAula aula, CancellationToken ct)
+            => EnsureAulaInternaAsync(aula, asociarAsignaturas: false, ct: ct);
+
+        /// <summary>
+        /// Materializa o actualiza de forma idempotente un aula en <c>ag_aula</c> por <c>(aula_ref, subunidad)</c>.
+        /// En aulas nuevas valida que existan asignaturas elegibles para el AG (excluidas filtradas por V88 cuando la vista
+        /// existe) y las asocia en <c>ag_aula_asignatura</c> dentro de la misma transacción; si no hay elegibles, revierte
+        /// sin crear el aula. En aulas ya existentes actualiza únicamente dimensiones sin re-sembrar ni alterar sus relaciones
+        /// (Fases 2762, 2765, 2767 y 2771).
+        /// </summary>
+        /// <param name="aula">Entidad <see cref="AgAula"/> con <c>AulaRef</c> no vacío y <c>Subunidad</c> resuelta.</param>
+        /// <param name="ct">Token de cancelación.</param>
+        /// <returns><see cref="Result{T}"/> con el identificador <c>id</c> persistido en <c>ag_aula</c>.</returns>
+        public Task<Result<int>> EnsureAulaConAsignaturasAsync(AgAula aula, CancellationToken ct)
+            => EnsureAulaInternaAsync(aula, asociarAsignaturas: true, ct: ct);
+
+        /// <summary>
+        /// Implementación interna compartida de <see cref="EnsureAulaByRefAsync"/> y <see cref="EnsureAulaConAsignaturasAsync"/>.
+        /// Utiliza un patrón portable buscar/UPDATE → INSERT → reintento ante conflicto de restricción para funcionar
+        /// tanto con el índice único parcial <c>ux_ag_aula_ref_subunidad</c> (V87) como en vaults restaurados sin V87.
+        /// Cuando <paramref name="asociarAsignaturas"/> es <c>true</c> y el aula aún no existe, valida la elegibilidad antes
+        /// de insertar y siembra las relaciones elegibles en <c>ag_aula_asignatura</c> atómicamente (Fase 2771).
+        /// </summary>
+        private async Task<Result<int>> EnsureAulaInternaAsync(AgAula aula, bool asociarAsignaturas, CancellationToken ct)
+        {
+            if (aula == null)
+            {
+                return Result.Failure<int>("Aula nula.");
+            }
+
+            // Fase 2753: normalizar caja de aula_ref a mayúsculas invariantes (coherente con AgAulaFactory y V87)
+            string aulaRef = (aula.AulaRef ?? string.Empty).Trim().ToUpperInvariant();
+            if (string.IsNullOrWhiteSpace(aulaRef))
+            {
+                return Result.Failure<int>("El aula_ref es obligatorio para asegurar el aula.");
+            }
+
+            string subunidad = AgSubunidadKey.NormalizarSubunidad(aula.Subunidad);
+
+            try
+            {
+                using (var db = _connectionFactory())
+                {
+                    if (db.State != ConnectionState.Open)
+                    {
+                        db.Open();
+                    }
+
+                    using (var trans = db.BeginTransaction())
+                    {
+                        const string sqlBuscar = @"
+SELECT id AS Id, subunidad AS Subunidad
+FROM ag_aula
+WHERE UPPER(TRIM(COALESCE(aula_ref, ''))) = @AulaRef
+ORDER BY id ASC;";
+
+                        // Fase 2744: subunidad es componente de la identidad, no atributo actualizable en filas existentes.
+                        const string sqlUpdate = @"
+UPDATE ag_aula
+SET jornada              = COALESCE(NULLIF(@Jornada, ''), jornada),
+    horas_dia            = CASE WHEN @HorasDia > 0 THEN @HorasDia ELSE horas_dia END,
+    dias_ventana         = COALESCE(NULLIF(@DiasVentana, ''), dias_ventana),
+    semestre             = COALESCE(NULLIF(@Semestre, ''), semestre),
+    grupo                = COALESCE(NULLIF(@Grupo, ''), grupo),
+    modalidadVinculacion = COALESCE(NULLIF(@ModalidadVinculacion, ''), modalidadVinculacion),
+    ventana_origen       = COALESCE(NULLIF(@VentanaOrigen, ''), ventana_origen)
+WHERE id = @Id;";
+
+                        const string sqlInsert = @"
+INSERT INTO ag_aula (
+    idsede, idperiodo, idprograma, codigo, nombre, capacidad, tipo_aula,
+    es_virtual, estado, caracteristicas_json, semestre, grupo, modalidadVinculacion,
+    fecha_inicio, fecha_fin, semestre_inicio, semestre_fin, ventana_origen,
+    aula_ref, subunidad, jornada, horas_dia, dias_ventana
+) VALUES (
+    @IdSede, @IdPeriodo, @IdPrograma, @Codigo, @Nombre, @Capacidad, @TipoAula,
+    @EsVirtual, @Estado, @CaracteristicasJson, @Semestre, @Grupo, @ModalidadVinculacion,
+    @FechaInicio, @FechaFin, @SemestreInicio, @SemestreFin, @VentanaOrigen,
+    @AulaRef, @Subunidad, @Jornada, @HorasDia, @DiasVentana
+);
+SELECT last_insert_rowid();";
+
+                        var candidatos = await db.QueryAsync<AulaIdentidadRow>(new CommandDefinition(
+                            sqlBuscar,
+                            new { AulaRef = aulaRef },
+                            transaction: trans,
+                            cancellationToken: ct)).ConfigureAwait(false);
+
+                        int id = candidatos
+                            .Where(c => string.Equals(AgSubunidadKey.NormalizarSubunidad(c.Subunidad), subunidad, StringComparison.Ordinal))
+                            .Select(c => c.Id)
+                            .FirstOrDefault();
+                        bool esNueva = id <= 0;
+
+                        // Fase 2771: Validar elegibilidad y sembrar ag_aula_asignatura únicamente al crear un aula nueva;
+                        // en aulas existentes preserva sus relaciones actuales (respetando bajas manuales y aulas Aprobado).
+                        var elegibles = new List<int>();
+                        if (asociarAsignaturas && esNueva)
+                        {
+                            string sqlCandidatas = ResolverSqlAsignaturasElegibles(db, trans);
+                            if (string.IsNullOrEmpty(sqlCandidatas))
+                            {
+                                trans.Rollback();
+                                return Result.Failure<int>("Conexión cerrada o indeterminada al resolver exclusiones del AG.");
+                            }
+                            string sem = NormalizarSemestreCandidatas(aula.Semestre);
+                            string arabe = AgFormatoAsignatura.SemestreArabigo(sem);
+                            elegibles = (await db.QueryAsync<int>(new CommandDefinition(
+                                sqlCandidatas,
+                                new { aula.IdPrograma, Semestre = sem, Arabigo = arabe, Subunidad = subunidad },
+                                transaction: trans,
+                                cancellationToken: ct)).ConfigureAwait(false)).ToList();
+
+                            if (elegibles.Count == 0)
+                            {
+                                trans.Rollback();
+                                return Result.Failure<int>("El aula no tiene asignaturas elegibles para el AG.");
+                            }
+                        }
+
+                        var parametros = new
+                        {
+                            aula.IdSede,
+                            aula.IdPeriodo,
+                            aula.IdPrograma,
+                            Codigo = string.IsNullOrWhiteSpace(aula.Codigo) ? aulaRef : aula.Codigo.Trim(),
+                            Nombre = string.IsNullOrWhiteSpace(aula.Nombre) ? aulaRef : aula.Nombre.Trim(),
+                            aula.Capacidad,
+                            TipoAula = string.IsNullOrWhiteSpace(aula.TipoAula) ? "ESTANDAR" : aula.TipoAula.Trim(),
+                            aula.EsVirtual,
+                            Estado = (int)aula.Estado,
+                            CaracteristicasJson = string.IsNullOrWhiteSpace(aula.CaracteristicasJson) ? "{}" : aula.CaracteristicasJson,
+                            Semestre = (aula.Semestre ?? string.Empty).Trim(),
+                            Grupo = (aula.Grupo ?? string.Empty).Trim(),
+                            ModalidadVinculacion = (aula.ModalidadVinculacion ?? string.Empty).Trim(),
+                            FechaInicio = aula.FechaInicio ?? string.Empty,
+                            FechaFin = aula.FechaFin ?? string.Empty,
+                            SemestreInicio = aula.SemestreInicio ?? string.Empty,
+                            SemestreFin = aula.SemestreFin ?? string.Empty,
+                            VentanaOrigen = (aula.VentanaOrigen ?? string.Empty).Trim(),
+                            AulaRef = aulaRef,
+                            Subunidad = subunidad,
+                            Jornada = (aula.Jornada ?? string.Empty).Trim(),
+                            aula.HorasDia,
+                            DiasVentana = (aula.DiasVentana ?? string.Empty).Trim()
+                        };
+
+                        if (id > 0)
+                        {
+                            await db.ExecuteAsync(new CommandDefinition(
+                                sqlUpdate,
+                                new
+                                {
+                                    Id = id,
+                                    parametros.Jornada,
+                                    parametros.HorasDia,
+                                    parametros.DiasVentana,
+                                    parametros.Semestre,
+                                    parametros.Grupo,
+                                    parametros.ModalidadVinculacion,
+                                    parametros.VentanaOrigen
+                                },
+                                transaction: trans,
+                                cancellationToken: ct)).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            try
+                            {
+                                id = await db.ExecuteScalarAsync<int>(new CommandDefinition(
+                                    sqlInsert,
+                                    parametros,
+                                    transaction: trans,
+                                    cancellationToken: ct)).ConfigureAwait(false);
+                            }
+                            catch (SQLiteException ex) when (ex.ResultCode == SQLiteErrorCode.Constraint)
+                            {
+                                // Conflicto concurrente contra ux_ag_aula_ref_subunidad: resolver por relectura y UPDATE
+                                var relectura = await db.QueryAsync<AulaIdentidadRow>(new CommandDefinition(
+                                    sqlBuscar,
+                                    new { AulaRef = aulaRef },
+                                    transaction: trans,
+                                    cancellationToken: ct)).ConfigureAwait(false);
+
+                                id = relectura
+                                    .Where(c => string.Equals(AgSubunidadKey.NormalizarSubunidad(c.Subunidad), subunidad, StringComparison.Ordinal))
+                                    .Select(c => c.Id)
+                                    .FirstOrDefault();
+
+                                if (id > 0)
+                                {
+                                    // Fase 2771: El aula ya existía por inserción concurrente; no re-sembrar relaciones.
+                                    esNueva = false;
+                                    await db.ExecuteAsync(new CommandDefinition(
+                                        sqlUpdate,
+                                        new
+                                        {
+                                            Id = id,
+                                            parametros.Jornada,
+                                            parametros.HorasDia,
+                                            parametros.DiasVentana,
+                                            parametros.Semestre,
+                                            parametros.Grupo,
+                                            parametros.ModalidadVinculacion,
+                                            parametros.VentanaOrigen
+                                        },
+                                        transaction: trans,
+                                        cancellationToken: ct)).ConfigureAwait(false);
+                                }
+                            }
+                        }
+
+                        if (id <= 0)
+                        {
+                            trans.Rollback();
+                            return Result.Failure<int>($"No se pudo resolver el identificador de ag_aula para '{aulaRef}' (subunidad='{subunidad}').");
+                        }
+
+                        // Fases 2762 y 2771: Asociar asignaturas elegibles solo cuando el aula fue creada en esta operación.
+                        if (asociarAsignaturas && esNueva)
+                        {
+                            foreach (int idAsig in elegibles)
+                            {
+                                ct.ThrowIfCancellationRequested();
+                                await db.ExecuteAsync(new CommandDefinition(
+                                    SqlInsertarAulaAsignatura,
+                                    new { idAula = id, idAsignatura = idAsig, subunidad },
+                                    transaction: trans,
+                                    cancellationToken: ct)).ConfigureAwait(false);
+                            }
+                        }
+
+                        ct.ThrowIfCancellationRequested();
+                        trans.Commit();
+                        aula.Id = id;
+                        aula.AulaRef = aulaRef;
+                        aula.Subunidad = subunidad;
+                        NotifyMarkDirty();
+                        return Result.Success(id);
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return Result.Failure<int>("Operación cancelada.");
+            }
+            catch (Exception ex)
+            {
+                LoggerHelper.Error($"[AgScheduleRepository] Error asegurando aula '{aulaRef}'", ex);
+                return Result.Failure<int>($"Error al asegurar aula '{aulaRef}': {ex.Message}");
+            }
+        }
+
+        private const string SqlInsertarAulaAsignatura = @"
+INSERT INTO ag_aula_asignatura (id_aula, id_asignatura, exclusivo, prioridad, dias_patron, subunidad, origen_patron)
+VALUES (@idAula, @idAsignatura, 0, 0, '', @subunidad, 'AUTOMATICO')
+ON CONFLICT(id_aula, id_asignatura) DO NOTHING;";
+
+        /// <summary>
+        /// Valida que ninguna de las asignaturas indicadas pertenezca al catálogo de exclusiones del AG.
+        /// Utiliza la vista <c>ag_asignaturas_excluidas</c> o, si falta la vista, las tablas base
+        /// <c>ag_exclusion_asignatura</c> + <c>programas</c> + <c>asignaturas</c> (Fases 2765, 2783, 2788 y 2789).
+        /// </summary>
+        internal static async Task<Result> ValidarAsignaturasProgramablesAsync(
+            IDbConnection db, IDbTransaction trans, IEnumerable<int> idAsignaturas, CancellationToken ct,
+            AgModoExclusion? modoPrecalculado = null)
+        {
+            var ids = idAsignaturas.Distinct().ToArray();
+            if (ids.Length == 0)
+            {
+                return Result.Success();
+            }
+
+            AgModoExclusion modo = modoPrecalculado ?? ResolverModoExclusion(db, trans);
+            string sql;
+            if (modo == AgModoExclusion.Vista)
+            {
+                sql = @"
+SELECT DISTINCT UPPER(TRIM(abreviatura))
+FROM ag_asignaturas_excluidas WHERE id IN @Ids ORDER BY 1;";
+            }
+            else if (modo == AgModoExclusion.TablasBase)
+            {
+                sql = @"
+SELECT DISTINCT UPPER(TRIM(a.abreviatura))
+FROM asignaturas a
+JOIN programas p ON p.id = a.idprograma
+JOIN ag_exclusion_asignatura e
+    ON e.programa = UPPER(TRIM(p.abreviatura))
+   AND e.abreviatura = UPPER(TRIM(a.abreviatura))
+   AND e.semestre = CASE UPPER(TRIM(a.semestre))
+       WHEN '1' THEN 'I' WHEN '2' THEN 'II' WHEN '3' THEN 'III' WHEN '4' THEN 'IV'
+       WHEN '5' THEN 'V' WHEN '6' THEN 'VI' WHEN '7' THEN 'VII' WHEN '8' THEN 'VIII'
+       WHEN '9' THEN 'IX' WHEN '10' THEN 'X' WHEN '11' THEN 'XI' WHEN '12' THEN 'XII'
+       ELSE UPPER(TRIM(a.semestre)) END
+WHERE a.id IN @Ids ORDER BY 1;";
+            }
+            else
+            {
+                return Result.Success();
+            }
+
+            var excluidas = (await db.QueryAsync<string>(new CommandDefinition(sql,
+                new { Ids = ids }, trans, cancellationToken: ct))).ToList();
+
+            return excluidas.Count == 0
+                ? Result.Success()
+                : Result.Failure($"Asignaturas excluidas del AG: {string.Join(", ", excluidas)}. Genere la programación con el catálogo vigente.");
+        }
+
         public async Task<Result> InsertAulaAsignaturasAsync(long idAula, IEnumerable<int> idAsignaturas, CancellationToken ct)
         {
             if (idAsignaturas == null) return Result.Success();
@@ -184,24 +864,27 @@ SELECT last_insert_rowid();";
 
                     using (var trans = db.BeginTransaction())
                     {
-                        // Fase 1750: No borrar indiscriminadamente; preservar patrones y origen FIJO/LEGADO existentes
-                        string sqlDel = @"
+                        var ids = idAsignaturas.ToList();
+                        // Fase 2789: Resolver el modo de exclusión una única vez para toda la transacción.
+                        AgModoExclusion modoExclusion = ResolverModoExclusion(db, trans);
+                        var elegibilidad = await ValidarAsignaturasProgramablesAsync(db, trans, ids, ct, modoExclusion);
+                        if (elegibilidad.IsFailure) return elegibilidad;
+
+                        // Fases 1750, 2765, 2783 y 2789: No borrar indiscriminadamente; preservar patrones FIJO/LEGADO y
+                        // respetar exclusiones con el modo ya resuelto.
+                        string filtroExcluidas = ConstruirFiltroNoExcluidaPorId(modoExclusion, "ag_aula_asignatura.id_asignatura");
+                        string sqlDel = $@"
 DELETE FROM ag_aula_asignatura
 WHERE id_aula = @idAula
-  AND UPPER(COALESCE(origen_patron, '')) = 'AUTOMATICO'
+  AND UPPER(COALESCE(origen_patron, '')) = 'AUTOMATICO'{filtroExcluidas}
   AND id_asignatura NOT IN @idAsignaturas;";
-                        await db.ExecuteAsync(new CommandDefinition(sqlDel, new { idAula, idAsignaturas }, trans, cancellationToken: ct));
-
-                        string sqlIns = @"
-INSERT INTO ag_aula_asignatura (id_aula, id_asignatura, exclusivo, prioridad, dias_patron, subunidad, origen_patron)
-VALUES (@idAula, @idAsignatura, 0, 0, '', @subunidad, 'AUTOMATICO')
-ON CONFLICT(id_aula, id_asignatura) DO NOTHING;";
+                        await db.ExecuteAsync(new CommandDefinition(sqlDel, new { idAula, idAsignaturas = ids }, trans, cancellationToken: ct));
 
                         string subunidad = SyncContext.ActiveSubunidad ?? string.Empty;
-                        foreach (var idAsig in idAsignaturas)
+                        foreach (var idAsig in ids)
                         {
                             ct.ThrowIfCancellationRequested();
-                            await db.ExecuteAsync(new CommandDefinition(sqlIns, new { idAula, idAsignatura = idAsig, subunidad }, trans, cancellationToken: ct));
+                            await db.ExecuteAsync(new CommandDefinition(SqlInsertarAulaAsignatura, new { idAula, idAsignatura = idAsig, subunidad }, trans, cancellationToken: ct));
                         }
 
                         trans.Commit();
@@ -776,6 +1459,13 @@ WHERE v.id IS NULL;
 
                     using (var trans = db.BeginTransaction())
                     {
+                        if (individuo.Genes != null)
+                        {
+                            var elegibilidad = await ValidarAsignaturasProgramablesAsync(
+                                db, trans, individuo.Genes.Select(g => g.IdAsignatura), ct);
+                            if (elegibilidad.IsFailure) return Result.Failure<long>(elegibilidad.Error);
+                        }
+
                         string sqlInd = @"
 INSERT INTO ag_individuo (id_corrida, generacion, fitness, hard_violations, soft_violations, estado, subunidad)
 VALUES (@IdCorrida, @Generacion, @Fitness, @HardViolations, @SoftViolations, @Estado, @Subunidad);
@@ -1054,9 +1744,14 @@ VALUES (@IdCorrida, @Generacion, @MejorFitness, @PromedioFitness, @PeorFitness, 
 
                     using (var trans = db.BeginTransaction())
                     {
+                        var items = vinculaciones.ToList();
+                        var elegibilidad = await ValidarAsignaturasProgramablesAsync(
+                            db, trans, items.Select(v => v.IdAsignatura), ct);
+                        if (elegibilidad.IsFailure) return elegibilidad;
+
                         var mapVinc = new Dictionary<int, int>();
 
-                        foreach (var v in vinculaciones)
+                        foreach (var v in items)
                         {
                             ct.ThrowIfCancellationRequested();
                             int localId = v.Id;
@@ -1119,7 +1814,7 @@ VALUES (@IdAgVinc, @IdGen, @Sub);";
                         if (sesionSinFecha != null)
                         {
                             // Fase 998: restaurar ids en memoria antes de rollback para evitar ids fantasma
-                            foreach (var v in vinculaciones)
+                            foreach (var v in items)
                             {
                                 var par = mapVinc.FirstOrDefault(kv => kv.Value == v.Id);
                                 if (par.Key != 0) v.Id = par.Key;

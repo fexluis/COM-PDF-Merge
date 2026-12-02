@@ -65,8 +65,8 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
         private const string TituloGrpSeleccion = "1. Contexto Académico (Jerarquía 6 Niveles)";
 
         private System.Windows.Forms.Timer _timerSyncDimensiones;
-        private (string AulaRef, string Jornada, int HorasDia, string DiasVentana, string Subunidad)? _dimensionesPendientes; // Fase 1731: aislar dimensión pendiente por subunidad activa
-        private long _revisionDimensiones; // Fase 1728: contador de revisión para evitar que un await descarte una edición concurrente
+        private (string AulaRef, string Jornada, int HorasDia, string DiasVentana, string Subunidad, AgAula Aula)? _dimensionesPendientes; // Fase 1731 / Fase 2735: pendiente determinista con entidad AgAula y subunidad de la sede del nodo
+        private long _revisionDimensiones; // Fase 1728 / Fase 2737: contador de revisión para compare-and-clear determinista antes del await
         private readonly SemaphoreSlim _semaforoSyncDimensiones = new SemaphoreSlim(1, 1); // Fase 1716: exclusión mutua entre debounce de sincronización y escalado
         private bool _diagnosticoEnCurso; // Fase 1727: exclusión de reentrada concurrente en diagnóstico pre-vuelo
 
@@ -150,7 +150,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
             InitializeComponent();
             ConfigurarEventos();
 
-            // Fase 1193, 1215, 1219 & 1716: Temporizador con debounce (300 ms) para sincronización UI ↔ BD de dimensiones en ag_aula con semáforo
+            // Fase 1193, 1215, 1219, 1716, 2736 & 2737: Temporizador con debounce (300 ms) delegando al único flush determinista
             _timerSyncDimensiones = components != null ? new System.Windows.Forms.Timer(components) : new System.Windows.Forms.Timer();
             _timerSyncDimensiones.Interval = 300;
             _timerSyncDimensiones.Tick += async (s, e) =>
@@ -161,46 +161,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                     return;
                 }
 
-                await _semaforoSyncDimensiones.WaitAsync();
-                try
-                {
-                    if (_dimensionesPendientes == null || IsDisposed || Disposing)
-                    {
-                        return;
-                    }
-
-                    long revision = _revisionDimensiones;
-                    var pend = _dimensionesPendientes.Value;
-                    // Fase 1214, Fase 1726 & Fase 1731: Sincronizar confirmadamente preservando la subunidad activa del pendiente
-                    var resultado = await _aulaDimSync.SincronizarConfirmadoAsync(pend.AulaRef, pend.Jornada, pend.HorasDia, pend.DiasVentana, pend.Subunidad, CancellationToken.None);
-                    if (IsDisposed || Disposing || !IsHandleCreated)
-                    {
-                        return;
-                    }
-
-                    if (resultado.IsFailure)
-                    {
-                        Log($"[DIM ERROR] Error al sincronizar {pend.AulaRef}: {resultado.Error}");
-                        return;
-                    }
-
-                    // Fase 1728: Limpiar pendiente únicamente si no hubo una nueva asignación concurrente durante el await
-                    if (resultado.IsSuccess && revision == _revisionDimensiones)
-                    {
-                        _dimensionesPendientes = null;
-                    }
-
-                    int n = resultado.Value;
-                    Log($"[DIM] ag_aula {pend.AulaRef} → {pend.Jornada}/{pend.DiasVentana}/{pend.HorasDia}h (filas={n})");
-                    if (n == 0)
-                    {
-                        Log("[DIM] aula_ref sin cambios pendientes en ag_aula");
-                    }
-                }
-                finally
-                {
-                    _semaforoSyncDimensiones.Release();
-                }
+                await FlushDimensionesPendientesAsync(CancellationToken.None);
             };
 
             // Fase 299 & 305: Indicador visual canónico de Modo AG (Staging)
@@ -292,16 +253,16 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
 
             try
             {
-                // Fase 1215, Fase 1218 & Fase 1730: detener debounce y volcar confirmadamente el último cambio de dimensiones antes de persistir el Vault
+                // Fase 1215, 1218, 1730 & 2737: detener debounce y volcar por el único flush determinista antes de persistir el Vault
                 _timerSyncDimensiones.Stop();
                 if (_dimensionesPendientes != null)
                 {
                     var pend = _dimensionesPendientes.Value;
                     try
                     {
-                        var resultado = Task.Run(() => _aulaDimSync.SincronizarConfirmadoAsync(
-                                pend.AulaRef, pend.Jornada, pend.HorasDia, pend.DiasVentana,
-                                pend.Subunidad, CancellationToken.None))
+                        // emitirLogUi: false evita deadlock por Control.Invoke mientras el hilo UI espera el resultado síncrono del cierre
+                        var resultado = Task.Run(() => FlushDimensionesPendientesAsync(
+                                CancellationToken.None, semaforoYaAdquirido: false, emitirLogUi: false))
                             .GetAwaiter().GetResult();
 
                         if (resultado.IsFailure)
@@ -312,9 +273,7 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                             return;
                         }
 
-                        _dimensionesPendientes = null;
-                        int nCierre = resultado.Value;
-                        traza.Dato("DimensionesAlCierre", $"{pend.AulaRef}={pend.Jornada}/{pend.DiasVentana}/{pend.HorasDia}h filas={nCierre}");
+                        traza.Dato("DimensionesAlCierre", $"{pend.AulaRef}={pend.Jornada}/{pend.DiasVentana}/{pend.HorasDia}h estado={resultado.Value}");
                     }
                     catch (Exception ex)
                     {
@@ -1198,8 +1157,11 @@ namespace ConversorPDF.XLL.Academic.UI.Forms
                 ctx.InvalidarIndiceBloques(); // Fase 1128: invalidar índice de bloques ante recarga
                 traza.Conteo("Bloques", ctx.Bloques?.Count ?? 0);
 
-                // 3. Cargar Asignaturas del Programa con Demanda Acotada Multi-Semestre (Fase 379 / Fase 400 / Fase 477 / Fase 527)
-                const string sqlAsigMulti = @"
+                // 3. Cargar Asignaturas del Programa con Demanda Acotada Multi-Semestre (Fases 379, 400, 477, 527, 2765, 2783 y 2789)
+                // Fase 2789: Resolver el modo de exclusión una única vez para toda la carga de contexto.
+                AgModoExclusion modoExclusion = AgScheduleRepository.ResolverModoExclusion(db);
+                string filtroExclAsig = AgScheduleRepository.ConstruirFiltroNoExcluidaPorTabla(modoExclusion, "asignaturas");
+                string sqlAsigMulti = $@"
 SELECT id AS Id, idprograma AS IdPrograma, semestre AS Semestre, num_nivel AS NumNivel,
        cod_unidad AS CodUnidad, cod_materia AS CodMateria, uni_teorica AS UniTeorica,
        metodologia AS Metodologia, abreviatura AS Abreviatura, nucleo AS Nucleo,
@@ -1208,7 +1170,7 @@ SELECT id AS Id, idprograma AS IdPrograma, semestre AS Semestre, num_nivel AS Nu
 FROM asignaturas
 WHERE idprograma IN @IdProgramas
   AND (@SinFiltro = 1 OR semestre IN @Semestres)
-  AND (subunidad = @Sub OR subunidad = '' OR subunidad IS NULL)
+  AND (subunidad = @Sub OR subunidad = '' OR subunidad IS NULL){filtroExclAsig}
 ORDER BY num_nivel, nombre";
 
                 var progsParam = progsSel.Count > 0 ? progsSel : new List<int> { programaSel.Id };
@@ -1227,10 +1189,10 @@ ORDER BY num_nivel, nombre";
                         AgCausaFallo.SinAsignaturas);
 
                     string progsDetalle = string.Join(", ", progsParam);
-                    string msgError = $"El programa/período seleccionado no tiene asignaturas registradas.\n" +
+                    string msgError = $"El alcance seleccionado no tiene asignaturas elegibles para el AG.\n" +
                                      $"Período: {periodoSel.Nombre} ({periodoSel.PeriodoInicio}→{periodoSel.PeriodoFin})\n" +
                                      $"Programas: [{progsDetalle}] · Semestres: {semestreRama} · Subunidad: {sub}\n" +
-                                     "Acción: cargue el pensum del programa o seleccione el programa con catálogo.";
+                                     "Revise el pensum y la elegibilidad de las asignaturas del alcance.";
                     return Result.Failure<AgContexto>(msgError);
                 }
 
@@ -1332,16 +1294,11 @@ WHERE fechasesion BETWEEN @fi AND @ff
                     }
                 }
 
-                // Sesiones de Staging de Aulas/Corridas ya aprobadas
-                string sqlAgSes = @"
-SELECT s.id_aula AS IdAula, s.idtercero AS IdTercero, s.fechasesion AS FechaSesion, s.horariosesion AS HorarioSesion
-FROM ag_sesiones s
-INNER JOIN ag_aula a ON s.id_aula = a.id
-WHERE a.estado = 4 AND s.fechasesion BETWEEN @fi AND @ff;";
-
+                // Sesiones de Staging de Aulas/Corridas ya aprobadas (Fases 2764 y 2775: no excluir asignaturas de catálogo
+                // al calcular ocupación externa; toda sesión aprobada bloquea docente/aula para evitar doble asignación).
                 try
                 {
-                    var agSes = (await db.QueryAsync(new CommandDefinition(sqlAgSes, new { fi = fiStr, ff = ffStr }, cancellationToken: ct))).ToList();
+                    var agSes = (await db.QueryAsync(new CommandDefinition(SqlOcupacionStaging, new { fi = fiStr, ff = ffStr }, cancellationToken: ct))).ToList();
                     foreach (var s in agSes)
                     {
                         // Staging previo del aula aprobada seleccionada no es producción ni ocupación externa.
@@ -1366,16 +1323,17 @@ WHERE a.estado = 4 AND s.fechasesion BETWEEN @fi AND @ff;";
 
                 ctx.CargarOcupacionesIdentificadas(ocupacionesProduccion, ocupacionesStaging);
 
-                // 8. Cargar AulaAsignaturas para todo el alcance de aulas (Fases 293 & 473)
+                // 8. Cargar AulaAsignaturas para todo el alcance de aulas (Fases 293, 473, 2763, 2765, 2768, 2783 y 2789)
                 var idsAulas = ctx.Aulas != null ? ctx.Aulas.Select(a => a.Id).ToList() : new List<int>();
                 if (idsAulas.Count > 0)
                 {
-                    const string sqlAulaAsig = @"
+                    string filtroExclAulaAsig = AgScheduleRepository.ConstruirFiltroNoExcluidaPorId(modoExclusion, "ag_aula_asignatura.id_asignatura");
+                    string sqlAulaAsig = $@"
 SELECT id_aula AS IdAula, id_asignatura AS IdAsignatura, exclusivo AS Exclusivo, prioridad AS Prioridad,
        horas_objetivo AS HorasObjetivo, orden_curricular AS OrdenCurricular, requerida AS Requerida,
        dias_patron AS DiasPatron, subunidad AS Subunidad, origen_patron AS OrigenPatron
 FROM ag_aula_asignatura
-WHERE id_aula IN @ids AND id_asignatura > 0;";
+WHERE id_aula IN @ids AND id_asignatura > 0{filtroExclAulaAsig};";
                     ctx.AulaAsignaturas = (await db.QueryAsync<AgAulaAsignatura>(
                         new CommandDefinition(sqlAulaAsig, new { ids = idsAulas }, cancellationToken: ct))).ToList();
                     traza.Sql("ag_aula_asignatura", sqlAulaAsig, new { ids = idsAulas });
@@ -1509,6 +1467,56 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                         }
                     }
 
+                    // Fases 2763, 2768 y 2774: Calcular aulas sin asignaturas elegibles DESPUÉS de normalizar y
+                    // desactivar relaciones de patrón inválido para incluir cualquier aula que haya quedado vacía.
+                    ctx.AulasSinAsignaturasElegibles.Clear();
+                    var idsConElegibles = new HashSet<int>(ctx.AulaAsignaturas.Where(r => r.Requerida == 1).Select(r => r.IdAula));
+                    foreach (int idAula in idsAulas)
+                    {
+                        if (!idsConElegibles.Contains(idAula))
+                        {
+                            ctx.AulasSinAsignaturasElegibles.Add(idAula);
+                        }
+                    }
+
+                    string sqlExclPorAula = null;
+                    if (modoExclusion == AgModoExclusion.Vista)
+                    {
+                        sqlExclPorAula = @"
+SELECT DISTINCT aa.id_aula AS IdAula, UPPER(TRIM(e.abreviatura)) AS Abreviatura
+FROM ag_aula_asignatura aa
+JOIN ag_asignaturas_excluidas e ON e.id = aa.id_asignatura
+WHERE aa.id_aula IN @ids
+ORDER BY aa.id_aula, 2;";
+                    }
+                    else if (modoExclusion == AgModoExclusion.TablasBase)
+                    {
+                        sqlExclPorAula = @"
+SELECT DISTINCT aa.id_aula AS IdAula, UPPER(TRIM(ax.abreviatura)) AS Abreviatura
+FROM ag_aula_asignatura aa
+JOIN asignaturas ax ON ax.id = aa.id_asignatura
+JOIN programas px ON px.id = ax.idprograma
+JOIN ag_exclusion_asignatura ex
+    ON ex.programa = UPPER(TRIM(px.abreviatura))
+   AND ex.abreviatura = UPPER(TRIM(ax.abreviatura))
+   AND ex.semestre = CASE UPPER(TRIM(ax.semestre))
+       WHEN '1' THEN 'I' WHEN '2' THEN 'II' WHEN '3' THEN 'III' WHEN '4' THEN 'IV'
+       WHEN '5' THEN 'V' WHEN '6' THEN 'VI' WHEN '7' THEN 'VII' WHEN '8' THEN 'VIII'
+       WHEN '9' THEN 'IX' WHEN '10' THEN 'X' WHEN '11' THEN 'XI' WHEN '12' THEN 'XII'
+       ELSE UPPER(TRIM(ax.semestre)) END
+WHERE aa.id_aula IN @ids
+ORDER BY aa.id_aula, 2;";
+                    }
+
+                    if (!string.IsNullOrEmpty(sqlExclPorAula))
+                    {
+                        var filasExcl = await db.QueryAsync(new CommandDefinition(sqlExclPorAula, new { ids = idsAulas }, cancellationToken: ct));
+                        foreach (var row in filasExcl)
+                        {
+                            ctx.RegistrarAsignaturaExcluidaAula(Convert.ToInt32(row.IdAula), row.Abreviatura?.ToString());
+                        }
+                    }
+
                     // Fase 516: Log oportuno de asignaturas por aula tras su carga efectiva
                     LoggerHelper.Info($"[Cohortes] asigsPorAula=[{string.Join(" ; ", ctx.Aulas.Select(a => $"{a.Id}:{a.AulaRef}:{ctx.AulaAsignaturas.Count(x => x.IdAula == a.Id)}"))}] totalAulaAsig={ctx.AulaAsignaturas.Count}");
                 }
@@ -1575,7 +1583,7 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                 traza.Dato("AulasSinAsignaturas", aulasHuerfanas.Count);
                 if (aulasHuerfanas.Count > 0)
                     traza.Advertencia("AulasHuerfanasAlcance",
-                        $"{aulasHuerfanas.Count} aula(s) sin ag_aula_asignatura: {string.Join(" ; ", aulasHuerfanas)}");
+                        $"{aulasHuerfanas.Count} aula(s) sin asignaturas elegibles vinculadas: {string.Join(" ; ", aulasHuerfanas)}");
 
                 // Fase 1194: Telemetría diagnóstica de aulas sin dimensiones (jornada/días/horas) persistidas
                 var aulasSinDim = ctx.Aulas != null
@@ -1741,15 +1749,13 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                 // Sólo Disponible alcanza la escritura heredada; aprobadas esperan ratificación T4.
                 if (_dimensionesPendientes != null)
                 {
-                    var pend = _dimensionesPendientes.Value;
-                    var resSync = await _aulaDimSync.SincronizarConfirmadoAsync(pend.AulaRef, pend.Jornada, pend.HorasDia, pend.DiasVentana, pend.Subunidad, CancellationToken.None);
+                    var resSync = await FlushDimensionesPendientesAsync(CancellationToken.None, semaforoYaAdquirido: true);
                     if (resSync.IsFailure)
                     {
                         Log($"[ERROR PRE-VUELO] {resSync.Error}");
                         MessageBox.Show(this, resSync.Error, "Sincronización de dimensiones", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
-                    _dimensionesPendientes = null;
                     var recarga = await ConstruirContextoAsync(CancellationToken.None);
                     if (recarga.IsFailure) { MostrarFalloPlan(TipoPreparacionPlan.ErrorTecnico, recarga.Error); return; }
                     _contextoActual = recarga.Value;
@@ -1825,7 +1831,8 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                     ? _contextoActual.Aulas.Where(a => refsSolicitadas.Count == 0 || refsSolicitadas.Contains(a.AulaRef)).ToList()
                     : new List<AgAula>();
                 var aulasSinMaterias = aulasGate
-                    .Where(a => _contextoActual.AulaAsignaturas == null || !_contextoActual.AulaAsignaturas.Any(x => x.IdAula == a.Id))
+                    .Where(a => (_contextoActual.AulaAsignaturas == null || !_contextoActual.AulaAsignaturas.Any(x => x.IdAula == a.Id))
+                        && !_contextoActual.AsignaturasExcluidasPorAula.ContainsKey(a.Id))
                     .Select(a => a.AulaRef).ToList();
                 var huerfanasExcluidas = _contextoActual.Aulas != null
                     ? _contextoActual.Aulas.Where(a => !refsSolicitadas.Contains(a.AulaRef)
@@ -1838,7 +1845,7 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
 
                 if (aulasSinMaterias.Count > 0 || _contextoActual.AulaAsignaturas == null || _contextoActual.AulaAsignaturas.Count == 0)
                 {
-                    var msg = $"Sin ag_aula_asignatura para {aulasSinMaterias.Count} aula(s):\n• {string.Join("\n• ", aulasSinMaterias)}\nEjecute 'Generar Aulas (N)'.";
+                    var msg = $"{aulasSinMaterias.Count} aula(s) sin asignaturas elegibles vinculadas:\n• {string.Join("\n• ", aulasSinMaterias)}\nSi existen asignaturas elegibles, ejecute 'Generar Aulas (N)'.";
                     traza.Fallo("P07_ValidarAulaAsignaturas", new Exception(msg), AgCausaFallo.SinAulaAsignaturas);
                     traza.Fin(false, msg);
                     Log($"[ERROR PRE-VUELO] {msg}");
@@ -2019,32 +2026,21 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                 }
                 if (contexto.Aulas.Count != ids.Count)
                     return MostrarFalloPlan(TipoPreparacionPlan.AlcanceInvalido, "AULAS_FUERA_DE_SELECCION");
-                // Fase 1850: Validar alcance ANTES de sincronizar dimensiones y proteger con semáforo
+                // Fase 1850 & Fase 2737: Validar alcance ANTES de sincronizar dimensiones y delegar al único flush (el invocador ya posee _semaforoSyncDimensiones)
                 if (_dimensionesPendientes.HasValue)
                 {
                     var pend = _dimensionesPendientes.Value;
                     bool enAlcance = contexto.Aulas.Any(a =>
                         (a.Estado == AgEstadoAula.Disponible || contexto.PuedeGenerarAula(a.Id))
                         && string.Equals(a.AulaRef, pend.AulaRef, StringComparison.OrdinalIgnoreCase)
-                        && string.Equals(a.Subunidad, pend.Subunidad, StringComparison.OrdinalIgnoreCase));
+                        && string.Equals(AgSubunidadKey.NormalizarSubunidad(a.Subunidad), AgSubunidadKey.NormalizarSubunidad(pend.Subunidad), StringComparison.Ordinal));
                     if (!enAlcance)
                         return MostrarFalloPlan(TipoPreparacionPlan.AlcanceInvalido, "DIMENSION_PENDIENTE_FUERA_DE_ALCANCE");
 
                     _timerSyncDimensiones.Stop();
-                    await _semaforoSyncDimensiones.WaitAsync(ct);
-                    try
-                    {
-                        var resFlush = await _aulaDimSync.SincronizarConfirmadoAsync(
-                            pend.AulaRef, pend.Jornada, pend.HorasDia, pend.DiasVentana,
-                            pend.Subunidad, ct);
-                        if (resFlush.IsFailure)
-                            return MostrarFalloPlan(TipoPreparacionPlan.ErrorTecnico, "ERROR_FLUSH_DIMENSIONES:" + resFlush.Error);
-                        _dimensionesPendientes = null;
-                    }
-                    finally
-                    {
-                        _semaforoSyncDimensiones.Release();
-                    }
+                    var resFlush = await FlushDimensionesPendientesAsync(ct, semaforoYaAdquirido: true);
+                    if (resFlush.IsFailure)
+                        return MostrarFalloPlan(TipoPreparacionPlan.ErrorTecnico, "ERROR_FLUSH_DIMENSIONES:" + resFlush.Error);
                 }
                 // El límite es la fecha de fin de la ventana semestral seleccionada, no una fecha fija.
                 var ventana = contexto.Ventana;
@@ -2060,7 +2056,23 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                 }
                 if (territoriales.Count != 1)
                     return MostrarFalloPlan(TipoPreparacionPlan.AlcanceInvalido, "TERRITORIAL_AUSENTE_O_AMBIGUA");
-                var manifiesto = new AgConstructorManifiestoCobertura().Construir(contexto, ids, territoriales[0],
+                // Fase 2763: Filtrar aulas sin relaciones requeridas elegibles (p. ej. mono-CUPRO) antes de construir el manifiesto
+                // para informar claramente al usuario y no abortar el resto de la selección con RELACIONES_AUSENTES_O_AMBIGUAS.
+                var idsElegibles = ids
+                    .Where(id => contexto.AulaAsignaturas != null
+                        && contexto.AulaAsignaturas.Any(r => r.IdAula == id && r.Requerida == 1))
+                    .ToList();
+                var idsSinElegibles = ids.Except(idsElegibles).ToList();
+                if (idsSinElegibles.Count > 0)
+                {
+                    var excluidas = contexto.AsignaturasExcluidasAbandonadas(idsSinElegibles);
+                    var detalleExcluidas = string.IsNullOrWhiteSpace(excluidas) ? "ninguna" : excluidas;
+                    Log($"[PLAN] aula(s) sin asignaturas elegibles para el AG: {string.Join(" ; ", idsSinElegibles)} (excluidas: {detalleExcluidas})");
+                    if (idsElegibles.Count == 0)
+                        return MostrarFalloPlan(TipoPreparacionPlan.AlcanceInvalido,
+                            $"Ninguna aula seleccionada tiene asignaturas elegibles para el AG (excluidas: {detalleExcluidas}). Ejecute 'Generar Aulas (N)'.");
+                }
+                var manifiesto = new AgConstructorManifiestoCobertura().Construir(contexto, idsElegibles, territoriales[0],
                     contexto.Subunidad, ventana.FechaInicio, ventana.FechaFin);
                 if (manifiesto.IsFailure) return MostrarFalloPlan(TipoPreparacionPlan.AlcanceInvalido, manifiesto.Error);
                 contexto.ManifiestoCobertura = manifiesto.Value;
@@ -2310,6 +2322,17 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
         /// actualiza la memoria (aulas y patrones automáticos en ag_aula_asignatura), recarga las dimensiones del perfil activo
         /// en el árbol de forma segura y ejecuta una revalidación de factibilidad.
         /// </summary>
+        /// <summary>
+        /// Consulta productiva de ocupación externa en staging para aulas aprobadas (<c>estado = 4</c>) (Fases 2764 y 2775).
+        /// No excluye asignaturas de catálogo (como <c>CUPRO</c>): toda sesión aprobada bloquea docente y aula.
+        /// Expuesta como constante interna para verificación unitaria directa sin duplicar SQL en pruebas.
+        /// </summary>
+        internal const string SqlOcupacionStaging = @"
+SELECT s.id_aula AS IdAula, s.idtercero AS IdTercero, s.fechasesion AS FechaSesion, s.horariosesion AS HorarioSesion
+FROM ag_sesiones s
+INNER JOIN ag_aula a ON s.id_aula = a.id
+WHERE a.estado = 4 AND s.fechasesion BETWEEN @fi AND @ff;";
+
         private bool _escaladoEnCurso;
 
         private async Task<AgResultadoEscaladoUI> EvaluarYAplicarEscaladoAsync(AgDiagnosticoTraza traza, CancellationToken ct)
@@ -2659,8 +2682,7 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                 if (!await PrepararCoberturaAntesDeCambiosAsync(_contextoActual, _ctsEjecucion.Token)) return;
                 if (_dimensionesPendientes != null)
                 {
-                    var pend = _dimensionesPendientes.Value;
-                    var resSync = await _aulaDimSync.SincronizarConfirmadoAsync(pend.AulaRef, pend.Jornada, pend.HorasDia, pend.DiasVentana, pend.Subunidad, _ctsEjecucion.Token);
+                    var resSync = await FlushDimensionesPendientesAsync(_ctsEjecucion.Token, semaforoYaAdquirido: true);
                     if (resSync.IsFailure)
                     {
                         Log($"[ERROR PRE-VUELO] {resSync.Error}");
@@ -2668,7 +2690,6 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                         MessageBox.Show(this, resSync.Error, "Sincronización de dimensiones", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
                     }
-                    _dimensionesPendientes = null;
                     var recarga = await ConstruirContextoAsync(_ctsEjecucion.Token);
                     if (recarga.IsFailure) { MostrarFalloPlan(TipoPreparacionPlan.ErrorTecnico, recarga.Error); return; }
                     _contextoActual = recarga.Value;
@@ -2752,7 +2773,8 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                     ? _contextoActual.Aulas.Where(a => refsSolicitadasOpt.Count == 0 || refsSolicitadasOpt.Contains(a.AulaRef)).ToList()
                     : new List<AgAula>();
                 var aulasSinMateriasOpt = aulasGateOpt
-                    .Where(a => _contextoActual.AulaAsignaturas == null || !_contextoActual.AulaAsignaturas.Any(x => x.IdAula == a.Id))
+                    .Where(a => (_contextoActual.AulaAsignaturas == null || !_contextoActual.AulaAsignaturas.Any(x => x.IdAula == a.Id))
+                        && !_contextoActual.AsignaturasExcluidasPorAula.ContainsKey(a.Id))
                     .Select(a => a.AulaRef).ToList();
                 var huerfanasExcluidasOpt = _contextoActual.Aulas != null
                     ? _contextoActual.Aulas.Where(a => !refsSolicitadasOpt.Contains(a.AulaRef)
@@ -2765,7 +2787,7 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
 
                 if (aulasSinMateriasOpt.Count > 0 || _contextoActual.AulaAsignaturas == null || _contextoActual.AulaAsignaturas.Count == 0)
                 {
-                    var msg = $"Sin ag_aula_asignatura para {aulasSinMateriasOpt.Count} aula(s):\n• {string.Join("\n• ", aulasSinMateriasOpt)}\nEjecute 'Generar Aulas (N)'.";
+                    var msg = $"{aulasSinMateriasOpt.Count} aula(s) sin asignaturas elegibles vinculadas:\n• {string.Join("\n• ", aulasSinMateriasOpt)}\nSi existen asignaturas elegibles, ejecute 'Generar Aulas (N)'.";
                     MarcarErrorPreparacion("P08_ValidarAulaAsignaturas");
                     traza.Fallo("P08_ValidarAulaAsignaturas", new Exception(msg), AgCausaFallo.SinAulaAsignaturas);
                     traza.Fin(false, msg);
@@ -5405,24 +5427,7 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                 Subunidad = SyncContext.ActiveSubunidad ?? string.Empty
             };
 
-            var res = await _scheduleRepository.InsertAulaAsync(aula, ct);
-            if (res.IsFailure) return res;
-
-            long idAula = res.Value;
-            using (var db = _connectionFactory())
-            {
-                if (db.State != ConnectionState.Open) db.Open();
-                ct.ThrowIfCancellationRequested();
-                string sqlAsig = "SELECT id FROM asignaturas WHERE idprograma = @idPrograma AND (semestre = @semestre OR @semestre = '')";
-                var asigIds = (await db.QueryAsync<int>(new CommandDefinition(sqlAsig, new { idPrograma = progSel.Id, semestre }, cancellationToken: ct))).ToList();
-
-                if (asigIds.Count > 0)
-                {
-                    await _scheduleRepository.InsertAulaAsignaturasAsync(idAula, asigIds, ct);
-                }
-            }
-
-            return Result.Success(idAula);
+            return await _scheduleRepository.InsertAulaConAsignaturasAsync(aula, ct);
         }
 
         #region Estructura y Cálculo Unificado de Columnas Nivel 6 (Ronda 204 - Fases 1040, 1041)
@@ -6261,15 +6266,14 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
                 key.HorasDia = 8;
             }
 
-            // Fase 1193: Sincronizar en BD (ag_aula) si las dimensiones están completas
+            // Fase 1193 & Fase 2735: Materializar entidad determinista (con subunidad de la sede del nodo) y encolar para el único flush
             if (!string.IsNullOrWhiteSpace(key.Jornada) && !string.IsNullOrWhiteSpace(key.DiasVentana) && key.HorasDia > 0)
             {
-                string aulaRef = ConstruirAulaRefDeNodo(node);
-                if (!string.IsNullOrWhiteSpace(aulaRef))
+                var aula = ConstruirAulaDeNodo(node);
+                if (aula != null && !string.IsNullOrWhiteSpace(aula.AulaRef))
                 {
-                    // Fase 1731: Capturar subunidad activa al registrar edición para que SincronizarConfirmadoAsync no rechace aulas de subunidad no vacía
-                    _dimensionesPendientes = (aulaRef, key.Jornada, key.HorasDia, key.DiasVentana, SyncContext.ActiveSubunidad ?? string.Empty);
-                    _revisionDimensiones++; // Fase 1728: registrar nueva revisión para evitar descartes concurrentes
+                    _dimensionesPendientes = (aula.AulaRef, aula.Jornada, aula.HorasDia, aula.DiasVentana, aula.Subunidad, aula);
+                    _revisionDimensiones++; // Fase 1728 / Fase 2737: nueva revisión para compare-and-clear determinista
                     _timerSyncDimensiones.Stop();
                     _timerSyncDimensiones.Start();
                 }
@@ -6431,6 +6435,15 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
         /// </summary>
         private string ConstruirAulaRefDeNodo(TreeNode n6)
         {
+            return ConstruirAulaDeNodo(n6)?.AulaRef;
+        }
+
+        /// <summary>
+        /// Construye de forma determinista la entidad <see cref="AgAula"/> correspondiente a un nodo Nivel 6
+        /// usando los 6 ancestros del árbol y la subunidad propia de la sede del nodo (no la ambiental) (Fase 2735).
+        /// </summary>
+        private AgAula ConstruirAulaDeNodo(TreeNode n6)
+        {
             if (n6 == null || !(n6.Tag is AgNodoArbolKey k6) || k6.Nivel != 6) return null;
             var n5 = n6.Parent;
             if (n5 == null || !(n5.Tag is AgNodoArbolKey k5) || k5.Nivel != 5) return null;
@@ -6443,7 +6456,109 @@ WHERE id_aula IN @ids AND id_asignatura > 0;";
             var n1 = n2.Parent;
             if (n1 == null || !(n1.Tag is AgNodoArbolKey k1) || k1.Nivel != 1) return null;
 
-            return AgAulaFactory.ConstruirAulaRef(k1.Id, k2.Id, k3.Id, k4.Codigo, k5.Codigo, k6.Codigo);
+            string subunidadSede = _sedes?.FirstOrDefault(s => s.Id == k2.Id)?.Subunidad ?? string.Empty;
+            return AgAulaFactory.DesdeNodosArbol(k1, k2, k3, k4, k5, k6, subunidadSede);
+        }
+
+        /// <summary>
+        /// Único punto de vaciado de dimensiones pendientes en <c>ag_aula</c> (Fases 2735, 2736, 2737 y 2762).
+        /// Aplica semántica "tomar y limpiar antes del await" (compare-and-clear por <see cref="_revisionDimensiones"/>)
+        /// para garantizar limpieza en todos los desenlaces (éxito, sin cambios, no persistida o error) sin descartar
+        /// ediciones concurrentes. Materializa primero la entidad validando elegibilidad y asociando asignaturas elegibles
+        /// con <see cref="IAgScheduleRepository.EnsureAulaConAsignaturasAsync"/> cuando proviene de un nodo sintético,
+        /// y sincroniza con contrato tipado <see cref="AgEstadoSyncDimensiones"/>.
+        /// </summary>
+        /// <param name="ct">Token de cancelación.</param>
+        /// <param name="semaforoYaAdquirido">Indica si el invocador ya posee <see cref="_semaforoSyncDimensiones"/> (evita interbloqueo no reentrante).</param>
+        /// <param name="emitirLogUi">Si es <c>true</c>, escribe el desenlace en el log visual; en cierre síncrono usar <c>false</c> para evitar bloqueo cruzado con <c>Control.Invoke</c>.</param>
+        /// <returns><see cref="Result{T}"/> con el estado tipado o <c>null</c> si no existía edición pendiente.</returns>
+        internal async Task<Result<AgEstadoSyncDimensiones?>> FlushDimensionesPendientesAsync(
+            CancellationToken ct,
+            bool semaforoYaAdquirido = false,
+            bool emitirLogUi = true)
+        {
+            if (_dimensionesPendientes == null)
+            {
+                return Result.Success<AgEstadoSyncDimensiones?>(null);
+            }
+
+            if (!semaforoYaAdquirido)
+            {
+                await _semaforoSyncDimensiones.WaitAsync(ct).ConfigureAwait(emitirLogUi);
+            }
+
+            try
+            {
+                if (_dimensionesPendientes == null)
+                {
+                    return Result.Success<AgEstadoSyncDimensiones?>(null);
+                }
+
+                // Fase 2737: Compare-and-clear ANTES del await para limpiar en todos los desenlaces sin borrar clics concurrentes.
+                long revision = _revisionDimensiones;
+                var pend = _dimensionesPendientes.Value;
+                if (revision == _revisionDimensiones)
+                {
+                    _dimensionesPendientes = null;
+                }
+
+                // Fase 2735 & Fase 2762: Materializar la entidad en ag_aula validando asignaturas elegibles y asociándolas.
+                if (pend.Aula != null)
+                {
+                    var resEnsure = await _scheduleRepository.EnsureAulaConAsignaturasAsync(pend.Aula, ct).ConfigureAwait(emitirLogUi);
+                    if (resEnsure.IsFailure)
+                    {
+                        LoggerHelper.Warning($"[DIM ERROR] Error al asegurar aula {pend.AulaRef}: {resEnsure.Error}");
+                        if (emitirLogUi && !IsDisposed && !Disposing && IsHandleCreated)
+                        {
+                            Log($"[DIM ERROR] Error al asegurar aula {pend.AulaRef}: {resEnsure.Error}");
+                        }
+                        return Result.Failure<AgEstadoSyncDimensiones?>(resEnsure.Error);
+                    }
+                }
+
+                // Fase 2736: Sincronización tipada; NoPersistida es un estado informativo, no un error.
+                var resultado = await _aulaDimSync.SincronizarDimensionesAsync(
+                    pend.AulaRef, pend.Jornada, pend.HorasDia, pend.DiasVentana, pend.Subunidad, ct).ConfigureAwait(emitirLogUi);
+
+                if (resultado.IsFailure)
+                {
+                    LoggerHelper.Warning($"[DIM ERROR] Error al sincronizar {pend.AulaRef}: {resultado.Error}");
+                    if (emitirLogUi && !IsDisposed && !Disposing && IsHandleCreated)
+                    {
+                        Log($"[DIM ERROR] Error al sincronizar {pend.AulaRef}: {resultado.Error}");
+                    }
+                    return Result.Failure<AgEstadoSyncDimensiones?>(resultado.Error);
+                }
+
+                if (resultado.Value == AgEstadoSyncDimensiones.NoPersistida)
+                {
+                    LoggerHelper.Info($"[DIM] ag_aula {pend.AulaRef} no persistida aún en BD (subunidad='{pend.Subunidad}').");
+                    if (emitirLogUi && !IsDisposed && !Disposing && IsHandleCreated)
+                    {
+                        Log($"[DIM INFO] ag_aula {pend.AulaRef} no persistida aún en BD");
+                    }
+                    return Result.Success<AgEstadoSyncDimensiones?>(AgEstadoSyncDimensiones.NoPersistida);
+                }
+
+                if (emitirLogUi && !IsDisposed && !Disposing && IsHandleCreated)
+                {
+                    Log($"[DIM] ag_aula {pend.AulaRef} → {pend.Jornada}/{pend.DiasVentana}/{pend.HorasDia}h (estado={resultado.Value})");
+                    if (resultado.Value == AgEstadoSyncDimensiones.SinCambios)
+                    {
+                        Log("[DIM] aula_ref sin cambios pendientes en ag_aula");
+                    }
+                }
+
+                return Result.Success<AgEstadoSyncDimensiones?>(resultado.Value);
+            }
+            finally
+            {
+                if (!semaforoYaAdquirido)
+                {
+                    _semaforoSyncDimensiones.Release();
+                }
+            }
         }
 
         /// <summary>
@@ -7543,18 +7658,21 @@ INSERT INTO ag_aula (
 );";
 
                         bool primeraTrazaSql = true;
+                        // Fase 2789: Resolver el modo de exclusión una única vez antes del bucle de aulas.
+                        AgModoExclusion modoExclusionSeed = AgScheduleRepository.ResolverModoExclusion(db, trans);
+                        string filtroExclSeed = AgScheduleRepository.ConstruirFiltroNoExcluidaPorTabla(modoExclusionSeed, "a");
                         foreach (var item in lista)
                         {
                             int aseguradasItem = 0;
                             var (semRom, _) = AgFormatoAsignatura.ParsearSemestreGrupo(item.Semestre);
                             string semArab = AgFormatoAsignatura.SemestreArabigo(semRom);
 
-                            // Fase 447 / Fase 467: Verificar si existen asignaturas en el pensum ANTES de insertar en ag_aula (evita aulas huérfanas)
-                            const string sqlAsigCount = @"
+                            // Fase 447, 467, 2765 y 2767: Verificar asignaturas elegibles normalizando semestre (UPPER/TRIM) ANTES de insertar en ag_aula
+                            string sqlAsigCount = $@"
 SELECT COUNT(1) FROM asignaturas a
 WHERE a.idprograma = @IdPrograma
-  AND (@Semestre = '' OR a.semestre = @Semestre OR (@SemestreArabigo <> '' AND a.semestre = @SemestreArabigo))
-  AND (a.subunidad = @Sub OR a.subunidad = '' OR a.subunidad IS NULL);";
+  AND (@Semestre = '' OR UPPER(TRIM(a.semestre)) = @Semestre OR (@SemestreArabigo <> '' AND UPPER(TRIM(a.semestre)) = @SemestreArabigo))
+  AND (a.subunidad = @Sub OR a.subunidad = '' OR a.subunidad IS NULL){filtroExclSeed};";
                             int asigsCount = await db.ExecuteScalarAsync<int>(new CommandDefinition(
                                 sqlAsigCount, new { IdPrograma = item.IdPrograma, Semestre = semRom, SemestreArabigo = semArab, Sub = sub }, transaction: trans));
 
@@ -7595,16 +7713,16 @@ WHERE a.idprograma = @IdPrograma
                             // Fase 213, 218, 262, 264, 266 & 474: Asegurar que ag_aula_asignatura esté poblada tanto en aulas nuevas como preexistentes
                             if (idAula > 0)
                             {
-                                // Fase 1016 & Ronda 206: ORDER BY COALESCE(aa.orden_curricular, 0), a.id para orden determinista
-                                string sqlAsigs = @"
+                                // Fase 1016, Ronda 206, Fase 2765 y Fase 2767: ORDER BY COALESCE(aa.orden_curricular, 0), a.id + UPPER(TRIM(a.semestre))
+                                string sqlAsigs = $@"
 SELECT DISTINCT a.id AS Id, a.int_horaria AS IntHoraria,
        COALESCE(aa.dias_patron, '') AS DiasPatron,
        COALESCE(aa.orden_curricular, 0) AS OrdenCurricular
 FROM asignaturas a
 LEFT JOIN ag_aula_asignatura aa ON aa.id_aula = @IdAula AND aa.id_asignatura = a.id
 WHERE a.idprograma = @IdPrograma 
-  AND (@Semestre = '' OR a.semestre = @Semestre OR (@SemestreArabigo <> '' AND a.semestre = @SemestreArabigo))
-  AND (a.subunidad = @Sub OR a.subunidad = '' OR a.subunidad IS NULL)
+  AND (@Semestre = '' OR UPPER(TRIM(a.semestre)) = @Semestre OR (@SemestreArabigo <> '' AND UPPER(TRIM(a.semestre)) = @SemestreArabigo))
+  AND (a.subunidad = @Sub OR a.subunidad = '' OR a.subunidad IS NULL){filtroExclSeed}
 ORDER BY COALESCE(aa.orden_curricular, 0), a.id;";
 
                                 // Fase 441: Mapeo nativo POCO con AsigSeedRow en net48 y soporte int_horaria anulable
@@ -7742,7 +7860,7 @@ ON CONFLICT(id_aula, id_asignatura) DO UPDATE SET
                 txtLogAG.AppendText($"[{DateTime.Now:HH:mm:ss}] Generación de encabezados: {insertadas} creadas, {omitidas} duplicadas omitidas, {sinHoras} sin int_horaria omitidas.\r\n");
                 if (sinAsignaturas > 0)
                 {
-                    txtLogAG.AppendText($"[{DateTime.Now:HH:mm:ss}] [AVISO] {sinAsignaturas} aula(s) quedaron sin ag_aula_asignatura (programa sin asignaturas en catálogo 'asignaturas').\r\n");
+                    txtLogAG.AppendText($"[{DateTime.Now:HH:mm:ss}] [AVISO] {sinAsignaturas} aula(s) sin asignaturas elegibles para asociar en el AG.\r\n");
                 }
             }
             catch (Exception ex)

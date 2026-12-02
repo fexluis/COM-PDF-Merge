@@ -10,6 +10,14 @@
 
 ## Procedimiento (solo en modo Act)
 
+### Escritura de rondas nuevas (idempotente, obligatorio en todo cierre)
+
+- Todo append de una nueva `## Ronda <N>` en `implementation_plan.md` y `walkthrough.md` debe realizarse a través del único escritor autorizado `scripts/append-round.ps1` (`-File`, `-Ronda`, `-Block`).
+- El script rechaza la operación con `exit 3` si `## Ronda <N>` ya existe o si tras escribir aparece algún encabezado `^## Ronda` duplicado.
+- Queda prohibido anexar rondas por escritura libre sin validación de unicidad.
+
+### Escisión histórica
+
 1. `powershell -ExecutionPolicy Bypass -File .agents/tools/split-history.ps1 -DryRun`
    Revisar la tabla de cortes. Si algún trozo supera `Target * 1.3`, repetir con `-Target` menor.
 2. `powershell -ExecutionPolicy Bypass -File .agents/tools/split-history.ps1 -Apply`

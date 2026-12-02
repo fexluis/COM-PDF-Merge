@@ -1,7 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Data;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
+using ConversorPDF.XLL.Academic.Domain.Enums;
+using ConversorPDF.XLL.Academic.Domain.Models.Genetica;
 using CSharpFunctionalExtensions;
 using ConversorPDF.XLL.Core.Helpers;
 using Dapper;
@@ -10,10 +14,18 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Persistence.Repositories
 {
     /// <summary>
     /// Sincroniza en tiempo real las dimensiones de decisión (Jornada, Horas/Día, Días de Ventana)
-    /// seleccionadas en la interfaz de usuario directamente con los registros de ag_aula en base de datos (Fase 1193 / Fase 3).
+    /// seleccionadas en la interfaz de usuario directamente con los registros de <c>ag_aula</c> en base de datos
+    /// usando la clave canónica <see cref="AgSubunidadKey.NormalizarSubunidad"/> sin tolerancia legacy que absorba filas vacías
+    /// (Fases 1193, 2736 y 2739).
     /// </summary>
     public sealed class AgAulaDimensionesSync
     {
+        private sealed class AulaIdentidadRow
+        {
+            public long Id { get; set; }
+            public string Subunidad { get; set; }
+        }
+
         private readonly Func<IDbConnection> _connectionFactory;
 
         public AgAulaDimensionesSync(Func<IDbConnection> connectionFactory)
@@ -22,8 +34,37 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Persistence.Repositories
         }
 
         /// <summary>
-        /// Actualiza las columnas jornada, horas_dia y dias_ventana en ag_aula para el aula_ref y subunidad indicados,
-        /// únicamente si los valores en base de datos difieren de los seleccionados (Fase 1198).
+        /// Localiza los identificadores de <c>ag_aula</c> cuya identidad <c>(aula_ref, subunidad)</c> coincide exactamente
+        /// bajo <see cref="AgSubunidadKey.NormalizarSubunidad"/> (insensible a caja/diacríticos; no absorbe filas <c>''</c> bajo
+        /// subunidades concretas — Fase 2739).
+        /// </summary>
+        private static async Task<List<long>> BuscarIdsPorIdentidadAsync(
+            IDbConnection conn,
+            IDbTransaction tx,
+            string aulaRefNorm,
+            string subunidadNorm,
+            CancellationToken ct)
+        {
+            const string sqlCandidatos = @"
+SELECT id AS Id, subunidad AS Subunidad
+FROM ag_aula
+WHERE UPPER(TRIM(COALESCE(aula_ref, ''))) = @Ref;";
+
+            var filas = await conn.QueryAsync<AulaIdentidadRow>(new CommandDefinition(
+                sqlCandidatos,
+                new { Ref = aulaRefNorm },
+                transaction: tx,
+                cancellationToken: ct)).ConfigureAwait(false);
+
+            return filas
+                .Where(f => string.Equals(AgSubunidadKey.NormalizarSubunidad(f.Subunidad), subunidadNorm, StringComparison.Ordinal))
+                .Select(f => f.Id)
+                .ToList();
+        }
+
+        /// <summary>
+        /// Actualiza las columnas jornada, horas_dia y dias_ventana en <c>ag_aula</c> para la identidad canónica
+        /// <c>(aula_ref, subunidad)</c>, únicamente si los valores en BD difieren de los seleccionados (Fases 1198 y 2739).
         /// </summary>
         public async Task<int> SincronizarAsync(string aulaRef, string jornada, int horasDia, string diasVentana, string subunidad, CancellationToken ct)
         {
@@ -31,6 +72,9 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Persistence.Repositories
             {
                 return 0;
             }
+
+            string refNorm = aulaRef.Trim().ToUpperInvariant();
+            string subNorm = AgSubunidadKey.NormalizarSubunidad(subunidad);
 
             try
             {
@@ -41,14 +85,18 @@ namespace ConversorPDF.XLL.Academic.Infrastructure.Persistence.Repositories
                         conn.Open();
                     }
 
+                    var ids = await BuscarIdsPorIdentidadAsync(conn, null, refNorm, subNorm, ct).ConfigureAwait(false);
+                    if (ids.Count == 0)
+                    {
+                        return 0;
+                    }
+
                     const string sql = @"
 UPDATE ag_aula
-SET jornada     = COALESCE(NULLIF(@J, ''), jornada),      -- Fase 1246: no borrar dimensión legacy
-    horas_dia   = CASE WHEN @H > 0 THEN @H ELSE horas_dia END,
+SET jornada      = COALESCE(NULLIF(@J, ''), jornada),      -- Fase 1246: no borrar dimensión legacy
+    horas_dia    = CASE WHEN @H > 0 THEN @H ELSE horas_dia END,
     dias_ventana = COALESCE(NULLIF(@D, ''), dias_ventana)
-WHERE aula_ref = @Ref
-  -- Fase 1238: aísla por subunidad; tolera filas legacy vacías sin barrer otras subunidades
-  AND COALESCE(NULLIF(TRIM(subunidad), ''), @Sub) = @Sub
+WHERE id IN @Ids
   -- Fase 1248: el predicado compara contra el valor EFECTIVO, no contra el crudo
   AND (COALESCE(jornada, '')      <> COALESCE(NULLIF(@J, ''), COALESCE(jornada, ''))
     OR COALESCE(horas_dia, -1)    <> CASE WHEN @H > 0 THEN @H ELSE COALESCE(horas_dia, -1) END
@@ -58,11 +106,10 @@ WHERE aula_ref = @Ref
                         sql,
                         new
                         {
-                            J = jornada ?? string.Empty,
+                            J = (jornada ?? string.Empty).Trim(),
                             H = horasDia,
-                            D = diasVentana ?? string.Empty,
-                            Ref = aulaRef,
-                            Sub = subunidad ?? string.Empty
+                            D = (diasVentana ?? string.Empty).Trim(),
+                            Ids = ids
                         },
                         cancellationToken: ct)).ConfigureAwait(false);
 
@@ -74,7 +121,7 @@ WHERE aula_ref = @Ref
                         }
                         catch (Exception ex)
                         {
-                            LoggerHelper.Warning($"[AgAulaDimensionesSync] MarkDirty falló tras UPDATE en '{aulaRef}': {ex.Message}");
+                            LoggerHelper.Warning($"[AgAulaDimensionesSync] MarkDirty falló tras UPDATE en '{refNorm}': {ex.Message}");
                         }
                     }
 
@@ -83,23 +130,34 @@ WHERE aula_ref = @Ref
             }
             catch (Exception ex)
             {
-                LoggerHelper.Warning($"[AgAulaDimensionesSync] Error al sincronizar aula '{aulaRef}': {ex.Message}");
+                LoggerHelper.Warning($"[AgAulaDimensionesSync] Error al sincronizar aula '{refNorm}': {ex.Message}");
                 return 0;
             }
         }
 
         /// <summary>
-        /// Sincroniza las dimensiones en ag_aula con validación explícita (Fase 1726):
-        /// - Falla con Result.Failure si el aula no existe en BD o si ocurre una excepción SQL.
-        /// - Retorna Result.Success(0) si el aula existe y los valores ya son coincidentes.
-        /// - Retorna Result.Success(n) si se actualizaron n filas en ag_aula.
+        /// Sincroniza las dimensiones en <c>ag_aula</c> devolviendo un contrato tipado (Fases 2736 y 2739):
+        /// - <see cref="AgEstadoSyncDimensiones.NoPersistida"/> si la identidad canónica <c>(aula_ref, subunidad)</c>
+        ///   no existe aún en BD (estado normal del flujo, no error; no absorbe filas con <c>subunidad=''</c>).
+        /// - <see cref="AgEstadoSyncDimensiones.Actualizada"/> si existía y se modificó al menos una dimensión.
+        /// - <see cref="AgEstadoSyncDimensiones.SinCambios"/> si existía y los valores ya coincidían.
+        /// - <c>Result.Failure</c> únicamente ante entrada inválida o fallo técnico real (SQL/lock).
         /// </summary>
-        public async Task<Result<int>> SincronizarConfirmadoAsync(string aulaRef, string jornada, int horasDia, string diasVentana, string subunidad, CancellationToken ct)
+        public async Task<Result<AgEstadoSyncDimensiones>> SincronizarDimensionesAsync(
+            string aulaRef,
+            string jornada,
+            int horasDia,
+            string diasVentana,
+            string subunidad,
+            CancellationToken ct)
         {
             if (string.IsNullOrWhiteSpace(aulaRef))
             {
-                return Result.Failure<int>("El aula_ref especificado es nulo o vacío.");
+                return Result.Failure<AgEstadoSyncDimensiones>("El aula_ref especificado es nulo o vacío.");
             }
+
+            string refNorm = aulaRef.Trim().ToUpperInvariant();
+            string subNorm = AgSubunidadKey.NormalizarSubunidad(subunidad);
 
             try
             {
@@ -110,20 +168,10 @@ WHERE aula_ref = @Ref
                         conn.Open();
                     }
 
-                    const string sqlExiste = @"
-SELECT COUNT(1)
-FROM ag_aula
-WHERE aula_ref = @Ref
-  AND COALESCE(NULLIF(TRIM(subunidad), ''), @Sub) = @Sub;";
-
-                    int existe = await conn.ExecuteScalarAsync<int>(new CommandDefinition(
-                        sqlExiste,
-                        new { Ref = aulaRef, Sub = subunidad ?? string.Empty },
-                        cancellationToken: ct)).ConfigureAwait(false);
-
-                    if (existe == 0)
+                    var ids = await BuscarIdsPorIdentidadAsync(conn, null, refNorm, subNorm, ct).ConfigureAwait(false);
+                    if (ids.Count == 0)
                     {
-                        return Result.Failure<int>($"El aula '{aulaRef}' no existe en la base de datos.");
+                        return Result.Success(AgEstadoSyncDimensiones.NoPersistida);
                     }
 
                     const string sql = @"
@@ -131,8 +179,7 @@ UPDATE ag_aula
 SET jornada      = COALESCE(NULLIF(@J, ''), jornada),
     horas_dia    = CASE WHEN @H > 0 THEN @H ELSE horas_dia END,
     dias_ventana = COALESCE(NULLIF(@D, ''), dias_ventana)
-WHERE aula_ref = @Ref
-  AND COALESCE(NULLIF(TRIM(subunidad), ''), @Sub) = @Sub
+WHERE id IN @Ids
   AND (COALESCE(jornada, '')      <> COALESCE(NULLIF(@J, ''), COALESCE(jornada, ''))
     OR COALESCE(horas_dia, -1)    <> CASE WHEN @H > 0 THEN @H ELSE COALESCE(horas_dia, -1) END
     OR COALESCE(dias_ventana, '') <> COALESCE(NULLIF(@D, ''), COALESCE(dias_ventana, '')));";
@@ -141,11 +188,10 @@ WHERE aula_ref = @Ref
                         sql,
                         new
                         {
-                            J = jornada ?? string.Empty,
+                            J = (jornada ?? string.Empty).Trim(),
                             H = horasDia,
-                            D = diasVentana ?? string.Empty,
-                            Ref = aulaRef,
-                            Sub = subunidad ?? string.Empty
+                            D = (diasVentana ?? string.Empty).Trim(),
+                            Ids = ids
                         },
                         cancellationToken: ct)).ConfigureAwait(false);
 
@@ -157,26 +203,29 @@ WHERE aula_ref = @Ref
                         }
                         catch (Exception ex)
                         {
-                            LoggerHelper.Warning($"[AgAulaDimensionesSync] MarkDirty falló tras UPDATE en '{aulaRef}': {ex.Message}");
+                            LoggerHelper.Warning($"[AgAulaDimensionesSync] MarkDirty falló tras UPDATE en '{refNorm}': {ex.Message}");
                         }
+
+                        return Result.Success(AgEstadoSyncDimensiones.Actualizada);
                     }
 
-                    return Result.Success(n);
+                    return Result.Success(AgEstadoSyncDimensiones.SinCambios);
                 }
             }
             catch (Exception ex)
             {
-                LoggerHelper.Warning($"[AgAulaDimensionesSync] Error al sincronizar aula '{aulaRef}': {ex.Message}");
-                return Result.Failure<int>($"Error al sincronizar dimensiones para el aula '{aulaRef}': {ex.Message}");
+                LoggerHelper.Warning($"[AgAulaDimensionesSync] Error al sincronizar dimensiones de '{refNorm}': {ex.Message}");
+                return Result.Failure<AgEstadoSyncDimensiones>($"Error al sincronizar dimensiones para el aula '{refNorm}': {ex.Message}");
             }
         }
 
         /// <summary>
         /// Sincroniza en base de datos de forma atómica (transacción única) un lote de aulas
-        /// que presentan diferencias respecto al perfil (Fase 2306 / Fase 2308).
+        /// que presentan diferencias respecto al perfil usando identidad canónica <see cref="AgSubunidadKey.NormalizarSubunidad"/>
+        /// (Fases 2306, 2308 y 2739).
         /// </summary>
         public async Task<Result<int>> SincronizarLoteAsync(
-            System.Collections.Generic.IEnumerable<(string AulaRef, string Jornada, int HorasDia, string DiasVentana, string Subunidad)> diffs,
+            IEnumerable<(string AulaRef, string Jornada, int HorasDia, string DiasVentana, string Subunidad)> diffs,
             CancellationToken ct)
         {
             if (diffs == null)
@@ -189,8 +238,7 @@ UPDATE ag_aula
 SET jornada      = COALESCE(NULLIF(@J, ''), jornada),
     horas_dia    = CASE WHEN @H > 0 THEN @H ELSE horas_dia END,
     dias_ventana = COALESCE(NULLIF(@D, ''), dias_ventana)
-WHERE aula_ref = @Ref
-  AND COALESCE(NULLIF(TRIM(subunidad), ''), @Sub) = @Sub
+WHERE id IN @Ids
   AND (COALESCE(jornada, '')      <> COALESCE(NULLIF(@J, ''), COALESCE(jornada, ''))
     OR COALESCE(horas_dia, -1)    <> CASE WHEN @H > 0 THEN @H ELSE COALESCE(horas_dia, -1) END
     OR COALESCE(dias_ventana, '') <> COALESCE(NULLIF(@D, ''), COALESCE(dias_ventana, '')));";
@@ -206,39 +254,30 @@ WHERE aula_ref = @Ref
 
                     using (var tx = conn.BeginTransaction())
                     {
-                        const string sqlExiste = @"
-SELECT COUNT(1)
-FROM ag_aula
-WHERE aula_ref = @Ref
-  AND COALESCE(NULLIF(TRIM(subunidad), ''), @Sub) = @Sub;";
-
                         int totalActualizadas = 0;
                         foreach (var item in diffs)
                         {
                             ct.ThrowIfCancellationRequested();
 
-                            // Fase 2313: Verificación de existencia previa en lote
-                            int existe = await conn.ExecuteScalarAsync<int>(new CommandDefinition(
-                                sqlExiste,
-                                new { Ref = item.AulaRef, Sub = item.Subunidad ?? string.Empty },
-                                transaction: tx,
-                                cancellationToken: ct)).ConfigureAwait(false);
+                            string refNorm = (item.AulaRef ?? string.Empty).Trim().ToUpperInvariant();
+                            string subNorm = AgSubunidadKey.NormalizarSubunidad(item.Subunidad);
 
-                            if (existe == 0)
+                            // Fase 2313 & Fase 2739: Verificación de existencia previa bajo identidad canónica exacta
+                            var ids = await BuscarIdsPorIdentidadAsync(conn, tx, refNorm, subNorm, ct).ConfigureAwait(false);
+                            if (ids.Count == 0)
                             {
                                 tx.Rollback();
-                                return Result.Failure<int>($"El aula '{item.AulaRef}' no existe en la base de datos.");
+                                return Result.Failure<int>($"El aula '{refNorm}' no existe en la base de datos.");
                             }
 
                             int n = await conn.ExecuteAsync(new CommandDefinition(
                                 sqlUpdate,
                                 new
                                 {
-                                    J = item.Jornada ?? string.Empty,
+                                    J = (item.Jornada ?? string.Empty).Trim(),
                                     H = item.HorasDia,
-                                    D = item.DiasVentana ?? string.Empty,
-                                    Ref = item.AulaRef,
-                                    Sub = item.Subunidad ?? string.Empty
+                                    D = (item.DiasVentana ?? string.Empty).Trim(),
+                                    Ids = ids
                                 },
                                 transaction: tx,
                                 cancellationToken: ct)).ConfigureAwait(false);

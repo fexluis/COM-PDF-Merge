@@ -5,13 +5,14 @@ param(
     [string]$Configuration = 'Debug',
     [string]$Platform = 'x64',
     [switch]$NoRestore,
-    [string]$EvidenceRoot = '_evidence'
+    [string]$EvidenceRoot = '_evidence',
+    [string]$WorkRoot = $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'cpdf-ci' } else { 'C:\cpdf-ci' })
 )
 
 # ---------------------------------------------------------------------------
 # verify.ps1 - Unico gate de verificacion (Build | Fast | Full)
 # Exit codes: 0 OK | 1 Build fallo | 2 Tests fallaron / infraestructura
-#             3 Regresion vs baseline / suite reducida / sin baseline
+#             3 Regresion vs baseline / suite reducida / sin baseline / historial duplicado
 #             4 Tooling o workspace invalido
 # ---------------------------------------------------------------------------
 
@@ -139,7 +140,20 @@ if ($testsExit -ne 0) {
     exit 1
 }
 
+# Precondicion de cierre: validar integridad mecanica (duplicados, huecos u orden) de ## Ronda en todos los modos (Build/Fast/Full).
+$historyDup = $false
+$auditClosurePath = Join-Path $repo 'scripts\audit-closure.ps1'
+if (Test-Path -LiteralPath $auditClosurePath) {
+    $ErrorActionPreference = 'Continue'
+    & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $auditClosurePath *> $null
+    $closureExit = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    $historyDup = ($closureExit -eq 3)   # exit 1 = deuda historica (SIN_EVIDENCIA), no bloqueante
+}
+
 if ($Mode -eq 'Build') {
+    $buildVerdict = if ($historyDup) { 'HISTORY_DUP' } else { 'PASS' }
+    $buildExit    = if ($historyDup) { 3 } else { 0 }
     $buildSummary = @(
         '# Verificacion Build - ' + (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'),
         '',
@@ -148,23 +162,59 @@ if ($Mode -eq 'Build') {
         '- Working tree: ' + $dirtyCount + ' archivo(s) con cambios',
         '- Build XLL: OK',
         '- Build tests: OK',
-        '- Veredicto: PASS',
+        '- Veredicto: ' + $buildVerdict,
         '- Evidencia: ' + $evDir
     )
+    if ($historyDup) {
+        $buildSummary += ''
+        $buildSummary += '## Notas'
+        $buildSummary += '- Historial no integro (duplicados, huecos u orden) en implementation_plan.md/walkthrough.md: cierre no certificable.'
+    }
     $buildSummary | Set-Content -LiteralPath $summary -Encoding ASCII
-    Write-Step ('Build OK. Evidencia: ' + $evDir) 'Green'
-    exit 0
+    if ($historyDup) {
+        Write-Step ('VEREDICTO: HISTORY_DUP (historial no integro). Evidencia: ' + $evDir) 'Red'
+    } else {
+        Write-Step ('Build OK. Evidencia: ' + $evDir) 'Green'
+    }
+    exit $buildExit
 }
 
 # --- 3. Tests ---------------------------------------------------------------
+# Raiz corta mediante junction en ruta escribible por el usuario para evitar el limite de 260 caracteres de VSTest/xUnit.
+$testProjRun = $testProj
+$evDirRun    = $evDir
+if ($WorkRoot) {
+    try {
+        if (-not (Test-Path -LiteralPath $WorkRoot)) {
+            New-Item -ItemType Junction -Path $WorkRoot -Target $repo -ErrorAction Stop | Out-Null
+        }
+        else {
+            $existing = Get-Item -LiteralPath $WorkRoot -Force -ErrorAction Stop
+            $targets  = @($existing.Target)
+            $repoNorm = $repo.TrimEnd('\')
+            $matchesRepo = @($targets | Where-Object { $_ -and $_.TrimEnd('\') -ieq $repoNorm })
+            if ($matchesRepo.Count -eq 0) {
+                Write-Step ("ERROR: WorkRoot '{0}' ya existe y no apunta a '{1}'. Use -WorkRoot <ruta corta escribible>." -f $WorkRoot, $repo) 'Red'
+                exit 4
+            }
+        }
+        $testProjRun = Join-Path $WorkRoot 'ConversorPDF.Tests\ConversorPDF.Tests.csproj'
+        $evDirRun    = Join-Path $WorkRoot (Join-Path $EvidenceRoot $stamp)
+    }
+    catch {
+        Write-Step ("ERROR: no se pudo preparar WorkRoot '{0}': {1}. Use -WorkRoot <ruta corta escribible>." -f $WorkRoot, $_.Exception.Message) 'Red'
+        exit 4
+    }
+}
+
 Write-Step "[3/3] Tests ($Mode)" 'Cyan'
 $testArgs = @(
-    'test', $testProj,
+    'test', $testProjRun,
     '-c', $Configuration,
     "-p:Platform=$Platform",
     '--no-build',
     '--logger', 'trx;LogFileName=test.trx',
-    '--results-directory', $evDir
+    '--results-directory', $evDirRun
 )
 if ($Filter) { $testArgs += @('--filter', $Filter) }
 
@@ -193,14 +243,24 @@ $total = $results.Count
 
 $base = Read-Baseline $baseline
 $regressions = @($failedNames | Where-Object { $base.Failures -notcontains $_ })
-$suiteShrunk = ($base.Total -gt 0 -and $total -lt $base.Total)
+# Certificacion Full: exigir presencia efectiva de pruebas xUnit ademas del conteo minimo del baseline.
+$xunitRuns = @($results | Where-Object { $_.testName -match 'AsignaturasExcelExporterTests|SemestresExcelExporterTests' }).Count
+$missingXunit = ($Mode -eq 'Full' -and $xunitRuns -eq 0)
+$belowBaseline = ($base.Total -gt 0 -and $total -lt $base.Total)
+$suiteShrunk = $belowBaseline -or $missingXunit
 
 # --- Veredicto --------------------------------------------------------------
 $verdict = 'PASS'
 $exitCode = 0
 $notes = @()
 
-if ($total -eq 0) {
+# Priorizar HISTORY_DUP para que no quede enmascarado por SUITE_SHRUNK o REGRESSION.
+if ($historyDup) {
+    $verdict = 'HISTORY_DUP'
+    $exitCode = 3
+    $notes += 'Historial no integro (duplicados, huecos u orden) en implementation_plan.md/walkthrough.md: cierre no certificable.'
+}
+elseif ($total -eq 0) {
     $verdict = 'INFRA_ERROR'
     $exitCode = 2
     $notes += 'El TRX no contiene resultados ejecutados: el test host no corrio la suite.'
@@ -213,7 +273,12 @@ elseif ($Mode -eq 'Full' -and -not (Test-Path $baseline)) {
 elseif ($Mode -eq 'Full' -and $suiteShrunk) {
     $verdict = 'SUITE_SHRUNK'
     $exitCode = 3
-    $notes += ('La suite se redujo: {0} pruebas ejecutadas vs {1} del baseline. Ejecucion no certificable.' -f $total, $base.Total)
+    if ($missingXunit) {
+        $notes += 'El TRX de Full no contiene pruebas xUnit (AsignaturasExcelExporterTests/SemestresExcelExporterTests). Ejecucion no certificable.'
+    }
+    if ($belowBaseline) {
+        $notes += ('La suite se redujo: {0} pruebas ejecutadas vs {1} del baseline. Ejecucion no certificable.' -f $total, $base.Total)
+    }
 }
 elseif ($regressions.Count -gt 0) {
     $verdict = 'REGRESSION'
@@ -239,6 +304,7 @@ $summaryLines.Add('- Filtro: ' + $(if ($Filter) { $Filter } else { '<todos>' }))
 $summaryLines.Add('- HEAD: ' + $head)
 $summaryLines.Add('- Working tree: ' + $dirtyCount + ' archivo(s) con cambios')
 $summaryLines.Add('- Total: ' + $total + ' | Passed: ' + $passedCount + ' | Failed: ' + $failedNames.Count + ' | Skipped: ' + $skippedCount)
+$summaryLines.Add('- WorkRoot: ' + $(if ($WorkRoot) { $WorkRoot } else { '<repo>' }) + ' | xUnit clave detectados: ' + $xunitRuns)
 $summaryLines.Add('- Baseline: total ' + $base.Total + ' | fallos conocidos ' + $base.Failures.Count)
 $summaryLines.Add('- Suite reducida: ' + $(if ($suiteShrunk) { 'SI' } else { 'NO' }))
 $summaryLines.Add('- Regresiones: ' + $regressions.Count)

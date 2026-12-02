@@ -4,6 +4,7 @@ using System.Data.SQLite;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using ConversorPDF.XLL.Academic.Domain.Enums;
 using ConversorPDF.XLL.Academic.Infrastructure.Persistence.Repositories;
 using Dapper;
 using FluentAssertions;
@@ -287,6 +288,150 @@ END;");
                 r.horas_dia.Should().Be(4);
                 r.dias_ventana.Should().Be("MAR-VIE");
             }
+        }
+
+        [Fact]
+        public async Task SincronizarDimensionesAsync_WhenAulaNotPersisted_ShouldReturnNoPersistidaWithoutFailure()
+        {
+            // Arrange
+            var sut = new AgAulaDimensionesSync(CreateConnection);
+
+            // Act
+            var result = await sut.SincronizarDimensionesAsync(
+                "9|99|1|V|D|PRESENCIAL", "TARDE", 8, "LUN-VIE", "CENTRAL", CancellationToken.None);
+
+            // Assert
+            result.IsSuccess.Should().BeTrue();
+            result.Value.Should().Be(AgEstadoSyncDimensiones.NoPersistida);
+        }
+
+        [Fact]
+        public async Task SincronizarDimensionesAsync_WhenValuesDiffer_ShouldReturnActualizadaAndPersist()
+        {
+            // Arrange
+            var sut = new AgAulaDimensionesSync(CreateConnection);
+
+            // Act
+            var result = await sut.SincronizarDimensionesAsync(
+                "3|1|1|III|A|PRESENCIAL", "NOCHE", 8, "LUN-VIE", "CENTRAL", CancellationToken.None);
+
+            // Assert
+            result.IsSuccess.Should().BeTrue();
+            result.Value.Should().Be(AgEstadoSyncDimensiones.Actualizada);
+
+            using (var conn = CreateConnection())
+            {
+                conn.Open();
+                var row = conn.QuerySingle<(string Jornada, int HorasDia, string DiasVentana)>(
+                    "SELECT jornada, horas_dia, dias_ventana FROM ag_aula WHERE aula_ref = '3|1|1|III|A|PRESENCIAL' AND subunidad = 'CENTRAL';");
+                row.Should().BeEquivalentTo(("NOCHE", 8, "LUN-VIE"));
+            }
+        }
+
+        [Fact]
+        public async Task SincronizarDimensionesAsync_WhenValuesAlreadyMatch_ShouldReturnSinCambios()
+        {
+            // Arrange
+            var sut = new AgAulaDimensionesSync(CreateConnection);
+
+            // Act
+            var result = await sut.SincronizarDimensionesAsync(
+                "3|1|1|III|A|PRESENCIAL", "MANANA", 4, "MAR-VIE", "CENTRAL", CancellationToken.None);
+
+            // Assert
+            result.IsSuccess.Should().BeTrue();
+            result.Value.Should().Be(AgEstadoSyncDimensiones.SinCambios);
+        }
+
+        [Fact]
+        public async Task SincronizarDimensionesAsync_WhenSubunidadDiffers_ShouldReturnNoPersistidaWithoutMutatingOtherSubunidad()
+        {
+            // Arrange
+            var sut = new AgAulaDimensionesSync(CreateConnection);
+
+            // Act
+            var result = await sut.SincronizarDimensionesAsync(
+                "3|1|1|III|A|PRESENCIAL", "NOCHE", 8, "LUN-VIE", "NORTE", CancellationToken.None);
+
+            // Assert
+            result.IsSuccess.Should().BeTrue();
+            result.Value.Should().Be(AgEstadoSyncDimensiones.NoPersistida);
+
+            using (var conn = CreateConnection())
+            {
+                conn.Open();
+                var row = conn.QuerySingle<(string Jornada, int HorasDia, string DiasVentana)>(
+                    "SELECT jornada, horas_dia, dias_ventana FROM ag_aula WHERE aula_ref = '3|1|1|III|A|PRESENCIAL' AND subunidad = 'CENTRAL';");
+                row.Should().BeEquivalentTo(("MANANA", 4, "MAR-VIE"));
+            }
+        }
+
+        [Fact]
+        public async Task SincronizarDimensionesAsync_WhenSqlErrorOccurs_ShouldReturnFailure()
+        {
+            // Arrange
+            Func<IDbConnection> brokenFactory = () =>
+            {
+                var conn = new SQLiteConnection("Data Source=:memory:;Version=3;");
+                conn.Open();
+                return conn;
+            };
+            var sut = new AgAulaDimensionesSync(brokenFactory);
+
+            // Act
+            var result = await sut.SincronizarDimensionesAsync(
+                "3|1|1|III|A|PRESENCIAL", "TARDE", 4, "LUN-VIE", "CENTRAL", CancellationToken.None);
+
+            // Assert
+            result.IsFailure.Should().BeTrue();
+        }
+
+        [Fact]
+        public async Task SincronizarDimensionesAsync_WhenRowHasEmptySubunidad_ShouldNotBeAbsorbedByConcreteSubunidad()
+        {
+            // Arrange (Fase 2739: fila '' no absorbida por sync de subunidad concreta)
+            using (var conn = CreateConnection())
+            {
+                conn.Open();
+                conn.Execute("INSERT INTO ag_aula (aula_ref, jornada, horas_dia, dias_ventana, subunidad) VALUES ('EMPTY|SUB|REF', 'MANANA', 4, 'MAR-VIE', '');");
+            }
+            var sut = new AgAulaDimensionesSync(CreateConnection);
+
+            // Act
+            var result = await sut.SincronizarDimensionesAsync(
+                "EMPTY|SUB|REF", "NOCHE", 8, "LUN-VIE", "CENTRAL", CancellationToken.None);
+
+            // Assert
+            result.IsSuccess.Should().BeTrue();
+            result.Value.Should().Be(AgEstadoSyncDimensiones.NoPersistida);
+
+            using (var conn = CreateConnection())
+            {
+                conn.Open();
+                var row = conn.QuerySingle<(string Jornada, int HorasDia, string DiasVentana)>(
+                    "SELECT jornada, horas_dia, dias_ventana FROM ag_aula WHERE aula_ref = 'EMPTY|SUB|REF' AND subunidad = '';");
+                row.Should().BeEquivalentTo(("MANANA", 4, "MAR-VIE"));
+            }
+        }
+
+        [Fact]
+        public async Task SincronizarDimensionesAsync_WhenSubunidadDiffersInCaseOrDiacritics_ShouldMatchCanonicalRow()
+        {
+            // Arrange (Fase 2739: 'Boyacá' ≡ 'BOYACA')
+            using (var conn = CreateConnection())
+            {
+                conn.Open();
+                conn.Execute("INSERT INTO ag_aula (aula_ref, jornada, horas_dia, dias_ventana, subunidad) VALUES ('CASE|REF', 'MANANA', 4, 'MAR-VIE', 'BOYACA');");
+            }
+            var sut = new AgAulaDimensionesSync(CreateConnection);
+
+            // Act
+            var result = await sut.SincronizarDimensionesAsync(
+                "CASE|REF", "TARDE", 8, "LUN-VIE", "  Boyacá  ", CancellationToken.None);
+
+            // Assert
+            result.IsSuccess.Should().BeTrue();
+            result.Value.Should().Be(AgEstadoSyncDimensiones.Actualizada);
         }
     }
 }

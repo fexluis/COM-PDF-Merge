@@ -145,7 +145,7 @@ namespace ConversorPDF.Tests.Academic.UI.Forms
             var diagnostico = Entre(fuente, "private async Task EjecutarDiagnosticoPreVueloAsync()", "private async Task<AgResultadoEscaladoUI> EvaluarYAplicarEscaladoAsync");
             foreach (var ruta in new[] { diagnostico, Inicio() })
             {
-                Antes(ruta, "await PrepararCoberturaAntesDeCambiosAsync(", "SincronizarConfirmadoAsync(");
+                Antes(ruta, "await PrepararCoberturaAntesDeCambiosAsync(", "FlushDimensionesPendientesAsync(");
                 Antes(ruta, "await PrepararCoberturaAntesDeCambiosAsync(", "await EvaluarYAplicarEscaladoAsync(");
                 ruta.Should().Contain("if (!await PrepararCoberturaAntesDeCambiosAsync(");
                 ruta.Should().Contain("await ConstruirContextoAsync(");

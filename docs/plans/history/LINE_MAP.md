@@ -1,6 +1,6 @@
 # LINE_MAP - citas historicas
 
-Escision: 2026-11-29 - commit `9522d87`
+Escision: 2026-12-02 - commit `67ec416`
 
 Citas `<archivo>.md:NNNN` previas a la escision, con su ubicacion actual. El texto historico no se reescribe.
 

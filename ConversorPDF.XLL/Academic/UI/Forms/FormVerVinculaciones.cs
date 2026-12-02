@@ -1962,6 +1962,7 @@ ORDER BY v.es_dura DESC, v.regla, v.id;";
                 }
                 else
                 {
+                    var rangosPresenciales = ObtenerRangosPresencialesParaAsignaturas();
                     AsignaturasExcelExporter exporter;
                     using (var progress = new ConversorPDF.XLL.UI.ProgressManager("Exportando Asignaturas a Excel... (max: 100%)", 100))
                     {
@@ -1969,7 +1970,7 @@ ORDER BY v.es_dura DESC, v.regla, v.id;";
                         var configRepo = new ConversorPDF.XLL.Academic.Infrastructure.Persistence.Repositories.ConfigRepository(ConversorPDF.XLL.Core.Helpers.SqliteHelper.GetContext());
                         var encoderService = new TrayectoEncoderService(repository, configRepo);
                         exporter = new AsignaturasExcelExporter(_excelApp, encoderService);
-                        exporter.Exportar(_items, _cacheTerceros, progress);
+                        exporter.Exportar(_items, _cacheTerceros, rangosPresenciales, progress);
                     }
 
                     var avisoCritico = exporter.UltimosAvisos.FirstOrDefault(a =>
@@ -2134,6 +2135,29 @@ ORDER BY v.es_dura DESC, v.regla, v.id;";
                 LoggerHelper.Error("[FormVerVinculaciones] Error al obtener nombre del periodo", ex);
                 return "";
             }
+        }
+
+        /// <summary>
+        /// Obtiene los rangos PRESENCIAL de todos los períodos cuando la exportación contiene
+        /// tutorías mixtas; en cualquier otro caso devuelve una lista vacía.
+        /// </summary>
+        /// <returns>Lista de tuplas (Inicio, Fin) con los rangos presenciales vigentes.</returns>
+        private IReadOnlyList<(DateTime Inicio, DateTime Fin)> ObtenerRangosPresencialesParaAsignaturas()
+        {
+            if (!_items.Any(s => ModalidadTutoriaCatalog.EsMixta(s.Modalidad)))
+                return Array.Empty<(DateTime Inicio, DateTime Fin)>();
+
+            var calendario = new AcademicRepository(_dbConnection).GetFestivos();
+            if (!calendario.IsSuccess)
+                throw new InvalidOperationException(
+                    $"No se pudo cargar el calendario presencial. {calendario.Error}");
+
+            // Las fechas presenciales se consultan globalmente, igual que al generar sesiones.
+            return calendario.Value
+                .Where(f => string.Equals(f.TipoFestivo?.Trim(), "PRESENCIAL",
+                    StringComparison.OrdinalIgnoreCase))
+                .Select(f => (Inicio: f.FechaFestivoInicio.Date, Fin: f.FechaFestivoFinal.Date))
+                .ToArray();
         }
 
         /// <summary>

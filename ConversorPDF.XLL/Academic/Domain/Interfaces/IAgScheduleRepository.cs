@@ -17,6 +17,15 @@ namespace ConversorPDF.XLL.Academic.Domain.Interfaces
         Task<Result<IReadOnlyCollection<AgAula>>> GetAulasPorPeriodoAsync(int idPeriodo, int? idSede, int? idPrograma, string semestre, string grupo, string subunidad, CancellationToken ct);
         Task<Result<AgAula>> GetAulaByIdAsync(long idAula, CancellationToken ct);
         Task<Result<long>> InsertAulaAsync(AgAula aula, CancellationToken ct);
+        Task<Result<long>> InsertAulaConAsignaturasAsync(AgAula aula, CancellationToken ct);
+        /// <summary>Materializa o actualiza de forma idempotente un aula en <c>ag_aula</c> por <c>(aula_ref, subunidad)</c> (Fase 2734).</summary>
+        Task<Result<int>> EnsureAulaByRefAsync(AgAula aula, CancellationToken ct);
+        /// <summary>
+        /// Materializa o actualiza de forma idempotente un aula en <c>ag_aula</c> por <c>(aula_ref, subunidad)</c>.
+        /// En aulas nuevas valida elegibilidad y asocia sus asignaturas en <c>ag_aula_asignatura</c> atómicamente;
+        /// en aulas ya existentes actualiza solo dimensiones sin alterar relaciones (Fases 2762 y 2771).
+        /// </summary>
+        Task<Result<int>> EnsureAulaConAsignaturasAsync(AgAula aula, CancellationToken ct);
         Task<Result> InsertAulaAsignaturasAsync(long idAula, IEnumerable<int> idAsignaturas, CancellationToken ct);
         Task<Result> NormalizarPatronAulaAsignaturaAsync(long idAula, int idAsignatura, AgModoPatronUnDia modo, CancellationToken ct);
         Task<Result> NormalizarPatronesAulaAsignaturaBatchAsync(IReadOnlyCollection<(long IdAula, int IdAsignatura, string NuevoPatron)> actualizaciones, CancellationToken ct);

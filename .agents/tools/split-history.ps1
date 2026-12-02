@@ -16,6 +16,8 @@
   Rondas que quedan en el archivo vivo (default 5).
 .PARAMETER Apply
   Sin este switch solo hace DryRun.
+.PARAMETER UpdateCounts
+  Recalcula en sitio la fila (vivo) del indice (rondas reales y total de lineas del archivo vivo) al cerrar una ronda sin escindir (Fase 2743).
 #>
 [CmdletBinding()]
 param(
@@ -23,7 +25,8 @@ param(
     [string]$Base = 'both',
     [int]$Target = 1000,
     [int]$LiveRondas = 5,
-    [switch]$Apply
+    [switch]$Apply,
+    [switch]$UpdateCounts
 )
 
 $ErrorActionPreference = 'Stop'
@@ -259,6 +262,33 @@ try {
 } catch { }
 $stamp = (Get-Date).ToString('yyyy-MM-dd')
 $bases = if ($Base -eq 'both') { @('implementation_plan', 'walkthrough') } else { @($Base) }
+
+if ($UpdateCounts) {
+    foreach ($name in $bases) {
+        $path = Join-Path $root "$name.md"
+        $doc = Read-Doc $path
+        if ($doc.Lines.Count -eq 0 -or $doc.Lines[0] -notmatch '^#\s+Indice de Historial') {
+            throw "$name.md no tiene indice de historial."
+        }
+        $sep = -1
+        $vivoIdx = -1
+        for ($i = 0; $i -lt $doc.Lines.Count; $i++) {
+            if ($doc.Lines[$i] -match '^\|\s*\[`' + $name + '\.md`\]\(' + $name + '\.md\)\s*\(vivo\)\s*\|') { $vivoIdx = $i }
+            if ($sep -lt 0 -and $doc.Lines[$i] -eq '---') { $sep = $i }
+        }
+        if ($vivoIdx -lt 0 -or $sep -lt 0) {
+            throw "Fila (vivo) o separador no encontrados en $name.md."
+        }
+        $rondasVivo = @(Get-Rondas $doc.Lines ($sep + 1) $doc.Lines.Count)
+        $rangoRondas = if ($rondasVivo.Count -gt 0) { Format-Range $rondasVivo } else { "ultimas $LiveRondas" }
+        $totalLineas = $doc.Lines.Count
+        $doc.Lines[$vivoIdx] = "| [``$name.md``]($name.md) (vivo) | posteriores al corte | $rangoRondas | $totalLineas |"
+        [System.IO.File]::WriteAllText($path, (($doc.Lines -join $doc.Eol) + $doc.Eol), $utf8NoBom)
+        Write-Host ("{0}.md: fila (vivo) actualizada -> rondas={1}, lineas={2}" -f $name, $rangoRondas, $totalLineas) -ForegroundColor Green
+    }
+    return
+}
+
 $results = New-Object System.Collections.ArrayList
 foreach ($name in $bases) {
     [void]$results.Add((Invoke-Base $name $Target $LiveRondas ([bool]$Apply) $sha $stamp))
@@ -298,7 +328,11 @@ foreach ($r in $results) {
         $ph = if ($it.Min -gt 0) { "$($it.Min)-$($it.Max)" } else { 'sin fase' }
         [void]$index.Add("| [$($it.File)]($rel) | $ph | $(Format-Range $it.Rondas) | $($it.Lines) |")
     }
-    [void]$index.Add("| [``$name.md``]($name.md) (vivo) | posteriores al corte | ultimas $LiveRondas | $($r.LiveLines) |")
+    $rondasVivo = @(Get-Rondas $doc.Lines $r.LiveStart $doc.Lines.Count)
+    $rangoVivo = if ($rondasVivo.Count -gt 0) { Format-Range $rondasVivo } else { "ultimas $LiveRondas" }
+    # Total real de lineas del archivo vivo: encabezado+tabla actual ($index.Count) + fila (vivo) (1) + pie de indice (9) + cola ($r.LiveLines)
+    $totalLineasVivo = $index.Count + 10 + $r.LiveLines
+    [void]$index.Add("| [``$name.md``]($name.md) (vivo) | posteriores al corte | $rangoVivo | $totalLineasVivo |")
     [void]$index.Add('')
     [void]$index.Add('## Busqueda por fase')
     [void]$index.Add('Toda `Fase N` se localiza en el primer archivo cuyo rango la contenga; ante solape de rangos, usar la columna Rondas.')

@@ -113,6 +113,22 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                     return Result.Failure<AgPromocion>($"Error al leer sesiones de staging: {stagingSesResult.Error}");
                 }
 
+                // Fase 2769: Comprobación fail-fast de asignaturas excluidas del AG (V88) antes de reconstruir el
+                // contexto sellado para rechazar corridas previas con CUPRO de forma explícita (se revalida además dentro
+                // de la transacción de promoción para protección atómica).
+                using (var dbPre = _connectionFactory())
+                {
+                    if (dbPre.State != ConnectionState.Open) dbPre.Open();
+                    var elegPre = await AgScheduleRepository.ValidarAsignaturasProgramablesAsync(
+                        dbPre, null,
+                        (individuo.Genes ?? Enumerable.Empty<AgGen>()).Select(g => g.IdAsignatura)
+                            .Concat(stagingVincsResult.Value.Select(v => v.IdAsignatura)), ct);
+                    if (elegPre.IsFailure)
+                    {
+                        return Result.Failure<AgPromocion>(elegPre.Error);
+                    }
+                }
+
                 // Corrección [P1]: Verificar siempre identidad e integridad del snapshot sellado y del plan fechado,
                 // independientemente de si el llamador suministró o no un contexto en memoria.
                 var ctxRes = await RecuperarContextoSelladoAsync(corridaRes.Value, individuo, ct);
@@ -171,6 +187,11 @@ namespace ConversorPDF.XLL.Academic.Application.Services.Genetica
                     {
                         try
                         {
+                            var elegibilidad = await AgScheduleRepository.ValidarAsignaturasProgramablesAsync(
+                                db, trans, individuo.Genes.Select(g => g.IdAsignatura)
+                                    .Concat(stagingVincs.Select(v => v.IdAsignatura)), ct);
+                            if (elegibilidad.IsFailure) return Result.Failure<AgPromocion>(elegibilidad.Error);
+
                             var repoAcademic = new AcademicRepository(db, trans, subunidad: individuo.Subunidad, suppressMarkDirty: true);
                             var mapaVincId = new Dictionary<int, int>(); // StagingId -> ProdId
                             var mapaSesionId = new Dictionary<int, int>(); // StagingId -> ProdId

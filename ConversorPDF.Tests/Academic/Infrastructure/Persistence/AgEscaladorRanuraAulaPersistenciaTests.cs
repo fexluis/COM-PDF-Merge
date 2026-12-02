@@ -432,7 +432,7 @@ VALUES (2, @Ref, 'MANANA', 4, 'LUN-JUE', '', 1, 1, 1, '1', '1', 'PRESENCIAL', 'P
         }
 
         [Fact]
-        public async Task SincronizarConfirmadoAsync_WhenValoresDifieren_ShouldActualizarYRetornarFilasAfectadas()
+        public async Task SincronizarDimensionesAsync_WhenValoresDifieren_ShouldActualizarYRetornarActualizada()
         {
             string aulaRef = AgAulaFactory.ConstruirAulaRef(1, 1, 1, "1", "1", "PRESENCIAL");
             using (var conn = _connectionFactory())
@@ -445,10 +445,10 @@ VALUES (@Ref, @Sub, 'MANANA', 'LUN-JUE', 4, 1);",
             }
 
             var sync = new AgAulaDimensionesSync(_connectionFactory);
-            var res = await sync.SincronizarConfirmadoAsync(aulaRef, "TARDE", 8, "LUN-VIE", string.Empty, CancellationToken.None);
+            var res = await sync.SincronizarDimensionesAsync(aulaRef, "TARDE", 8, "LUN-VIE", string.Empty, CancellationToken.None);
 
             res.IsSuccess.Should().BeTrue();
-            res.Value.Should().Be(1);
+            res.Value.Should().Be(AgEstadoSyncDimensiones.Actualizada);
 
             using (var conn = _connectionFactory())
             {
@@ -463,7 +463,7 @@ VALUES (@Ref, @Sub, 'MANANA', 'LUN-JUE', 4, 1);",
         }
 
         [Fact]
-        public async Task SincronizarConfirmadoAsync_WhenValoresCoinciden_ShouldRetornarExitoCeroFilas()
+        public async Task SincronizarDimensionesAsync_WhenValoresCoinciden_ShouldRetornarSinCambios()
         {
             string aulaRef = AgAulaFactory.ConstruirAulaRef(1, 1, 1, "1", "1", "PRESENCIAL");
             using (var conn = _connectionFactory())
@@ -476,24 +476,24 @@ VALUES (@Ref, @Sub, 'MANANA', 'LUN-JUE', 4, 1);",
             }
 
             var sync = new AgAulaDimensionesSync(_connectionFactory);
-            var res = await sync.SincronizarConfirmadoAsync(aulaRef, "MANANA", 4, "LUN-JUE", string.Empty, CancellationToken.None);
+            var res = await sync.SincronizarDimensionesAsync(aulaRef, "MANANA", 4, "LUN-JUE", string.Empty, CancellationToken.None);
 
             res.IsSuccess.Should().BeTrue();
-            res.Value.Should().Be(0);
+            res.Value.Should().Be(AgEstadoSyncDimensiones.SinCambios);
         }
 
         [Fact]
-        public async Task SincronizarConfirmadoAsync_WhenAulaNoExiste_ShouldRetornarFailure()
+        public async Task SincronizarDimensionesAsync_WhenAulaNoExiste_ShouldRetornarNoPersistida()
         {
             var sync = new AgAulaDimensionesSync(_connectionFactory);
-            var res = await sync.SincronizarConfirmadoAsync("AULA_INEXISTENTE_999", "MANANA", 4, "LUN-VIE", string.Empty, CancellationToken.None);
+            var res = await sync.SincronizarDimensionesAsync("AULA_INEXISTENTE_999", "MANANA", 4, "LUN-VIE", string.Empty, CancellationToken.None);
 
-            res.IsFailure.Should().BeTrue();
-            res.Error.Should().Contain("no existe en la base de datos");
+            res.IsSuccess.Should().BeTrue();
+            res.Value.Should().Be(AgEstadoSyncDimensiones.NoPersistida);
         }
 
         [Fact]
-        public async Task SincronizarConfirmadoAsync_WhenErrorSql_ShouldRetornarFailure()
+        public async Task SincronizarDimensionesAsync_WhenErrorSql_ShouldRetornarFailure()
         {
             Func<IDbConnection> connFalla = () =>
             {
@@ -504,14 +504,14 @@ VALUES (@Ref, @Sub, 'MANANA', 'LUN-JUE', 4, 1);",
             };
 
             var sync = new AgAulaDimensionesSync(connFalla);
-            var res = await sync.SincronizarConfirmadoAsync("AULA_CUALQUIERA", "MANANA", 4, "LUN-VIE", string.Empty, CancellationToken.None);
+            var res = await sync.SincronizarDimensionesAsync("AULA_CUALQUIERA", "MANANA", 4, "LUN-VIE", string.Empty, CancellationToken.None);
 
             res.IsFailure.Should().BeTrue();
             res.Error.Should().Contain("Error al sincronizar dimensiones");
         }
 
         [Fact]
-        public async Task SincronizarConfirmadoAsync_WhenSubunidadEspecificaCoincide_ShouldActualizarCorrectamente()
+        public async Task SincronizarDimensionesAsync_WhenSubunidadEspecificaCoincide_ShouldActualizarCorrectamente()
         {
             string aulaRef = AgAulaFactory.ConstruirAulaRef(1, 1, 1, "1", "1", "PRESENCIAL");
             using (var conn = _connectionFactory())
@@ -524,10 +524,10 @@ VALUES (@Ref, @Sub, 'MANANA', 'LUN-JUE', 4, 1);",
             }
 
             var sync = new AgAulaDimensionesSync(_connectionFactory);
-            var res = await sync.SincronizarConfirmadoAsync(aulaRef, "TARDE", 8, "LUN-VIE", "CENTRAL", CancellationToken.None);
+            var res = await sync.SincronizarDimensionesAsync(aulaRef, "TARDE", 8, "LUN-VIE", "CENTRAL", CancellationToken.None);
 
             res.IsSuccess.Should().BeTrue();
-            res.Value.Should().Be(1);
+            res.Value.Should().Be(AgEstadoSyncDimensiones.Actualizada);
 
             using (var conn = _connectionFactory())
             {
@@ -542,7 +542,7 @@ VALUES (@Ref, @Sub, 'MANANA', 'LUN-JUE', 4, 1);",
         }
 
         [Fact]
-        public async Task SincronizarConfirmadoAsync_WhenSubunidadDifiere_ShouldRetornarFailureYSinModificar()
+        public async Task SincronizarDimensionesAsync_WhenSubunidadDifiere_ShouldRetornarNoPersistidaYSinModificar()
         {
             string aulaRef = AgAulaFactory.ConstruirAulaRef(1, 1, 1, "1", "1", "PRESENCIAL");
             using (var conn = _connectionFactory())
@@ -555,10 +555,10 @@ VALUES (@Ref, @Sub, 'MANANA', 'LUN-JUE', 4, 1);",
             }
 
             var sync = new AgAulaDimensionesSync(_connectionFactory);
-            var res = await sync.SincronizarConfirmadoAsync(aulaRef, "TARDE", 8, "LUN-VIE", "NORTE", CancellationToken.None);
+            var res = await sync.SincronizarDimensionesAsync(aulaRef, "TARDE", 8, "LUN-VIE", "NORTE", CancellationToken.None);
 
-            res.IsFailure.Should().BeTrue();
-            res.Error.Should().Contain("no existe en la base de datos");
+            res.IsSuccess.Should().BeTrue();
+            res.Value.Should().Be(AgEstadoSyncDimensiones.NoPersistida);
 
             using (var conn = _connectionFactory())
             {
@@ -571,8 +571,9 @@ VALUES (@Ref, @Sub, 'MANANA', 'LUN-JUE', 4, 1);",
         }
 
         [Fact]
-        public async Task SincronizarConfirmadoAsync_WhenFilaLegacyConSubunidadVacia_ShouldActualizarConSubunidadActiva()
+        public async Task SincronizarDimensionesAsync_WhenFilaConSubunidadVaciaYConsultaSubunidadConcreta_ShouldNoAbsorberYRetornarNoPersistida()
         {
+            // Fase 2739 & Fase 2749: eliminada tolerancia COALESCE(NULLIF(...)) y contrato legado; fila '' no absorbida por subunidad concreta
             string aulaRef = AgAulaFactory.ConstruirAulaRef(1, 1, 1, "1", "1", "PRESENCIAL");
             using (var conn = _connectionFactory())
             {
@@ -584,10 +585,10 @@ VALUES (@Ref, @Sub, 'MANANA', 'LUN-JUE', 4, 1);",
             }
 
             var sync = new AgAulaDimensionesSync(_connectionFactory);
-            var res = await sync.SincronizarConfirmadoAsync(aulaRef, "TARDE", 8, "LUN-VIE", "CENTRAL", CancellationToken.None);
+            var res = await sync.SincronizarDimensionesAsync(aulaRef, "TARDE", 8, "LUN-VIE", "CENTRAL", CancellationToken.None);
 
             res.IsSuccess.Should().BeTrue();
-            res.Value.Should().Be(1);
+            res.Value.Should().Be(AgEstadoSyncDimensiones.NoPersistida);
 
             using (var conn = _connectionFactory())
             {
@@ -595,9 +596,9 @@ VALUES (@Ref, @Sub, 'MANANA', 'LUN-JUE', 4, 1);",
                 var aula = conn.QuerySingle<AgAula>(
                     "SELECT jornada, dias_ventana as DiasVentana, horas_dia as HorasDia FROM ag_aula WHERE aula_ref = @Ref",
                     new { Ref = aulaRef });
-                aula.Jornada.Should().Be("TARDE");
-                aula.DiasVentana.Should().Be("LUN-VIE");
-                aula.HorasDia.Should().Be(8);
+                aula.Jornada.Should().Be("MANANA");
+                aula.DiasVentana.Should().Be("LUN-JUE");
+                aula.HorasDia.Should().Be(4);
             }
         }
 

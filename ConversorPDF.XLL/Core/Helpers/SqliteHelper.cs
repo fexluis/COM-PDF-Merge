@@ -384,7 +384,9 @@ namespace ConversorPDF.XLL.Core.Helpers
                 new MigrationV83_AddAgPeriodoVentanaAuditoria(),     // FASE 1854: auditoría de extensión de ventana en periodos
                 new MigrationV84_AddAgCorridaVacantesConsentidas(),  // FASE 1885: columna vacantes_consentidas en ag_corrida
                 new MigrationV85_NormalizarDiasPatronUnDia(),        // FASE 2576: normalización de patrones de un solo día en ag_aula_asignatura
-                new MigrationV86_SembrarAsignaturaCupoProfundizacion() // FASE 2721: siembra idempotente y normalización de asignatura CUPRO (id=308)
+                new MigrationV86_SembrarAsignaturaCupoProfundizacion(), // FASE 2721: siembra idempotente y normalización de asignatura CUPRO (id=308)
+                new MigrationV87_IdentidadAulaRef(), // FASE 2733: identidad única (aula_ref, subunidad) en ag_aula y deduplicación determinista
+                new MigrationV88_ExcluirAsignaturasAg()
             };
             return new SchemaMigrator(migrations, new VaultPersister(), new LoggerAdapter());
         }
