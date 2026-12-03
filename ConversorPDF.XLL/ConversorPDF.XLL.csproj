@@ -17,9 +17,9 @@
     <ExcelDnaCreate64BitAddIn>true</ExcelDnaCreate64BitAddIn>
     <!-- Excluir dependencias que no existen en .NET 4.8 y no deben empaquetarse -->
     <ExcelDnaExcludedDependencies>Microsoft.Bcl.HashCode.dll</ExcelDnaExcludedDependencies>
-    <Version>1.6.4.58</Version>
-    <AssemblyVersion>1.6.4.58</AssemblyVersion>
-    <FileVersion>1.6.4.58</FileVersion>
+    <Version>1.6.4.60</Version>
+    <AssemblyVersion>1.6.4.60</AssemblyVersion>
+    <FileVersion>1.6.4.60</FileVersion>
     <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|x64' ">
@@ -783,7 +783,10 @@
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV85_NormalizarDiasPatronUnDia.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV86_SembrarAsignaturaCupoProfundizacion.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV87_IdentidadAulaRef.cs" />
+    <Compile Include="Academic\Infrastructure\Persistence\Migrations\AgExclusionSchema.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV88_ExcluirAsignaturasAg.cs" />
+    <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV89_SembrarAsignaturaAsesoriaTrabajoGrado.cs" />
+    <Compile Include="Academic\Infrastructure\Persistence\Migrations\MigrationV90_RecrearEsquemaExclusionesAg.cs" />
     <Compile Include="Academic\Domain\Enums\AgEstadoSyncDimensiones.cs" />
     <Compile Include="Academic\Infrastructure\Persistence\Repositories\AgModoExclusion.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgSubunidadKey.cs" />
