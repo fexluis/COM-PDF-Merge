@@ -762,11 +762,12 @@
     <Compile Include="Academic\Domain\Models\AgFiltrosSeleccion.cs" />
     <Compile Include="Academic\Domain\Models\AgFiltroTipo.cs" />
     <Compile Include="Academic\Domain\Interfaces\IAgFiltroSeleccionRepository.cs" />
-    <Compile Include="Academic\Application\DTOs\AgDimensionesSeleccion.cs" />
     <Compile Include="Academic\Application\DTOs\AgSeleccionModuloR.cs" />
     <Compile Include="Academic\Application\DTOs\AgTerceroSeleccionDto.cs" />
     <Compile Include="Academic\Application\DTOs\CuadreCorrida.cs" />
     <Compile Include="Academic\Application\Services\AgFiltroArbolResolver.cs" />
+    <Compile Include="Academic\Application\Services\AgRestauracionSeleccion.cs" />
+    <Compile Include="Academic\Application\Services\AgRestauracionSeleccionResolver.cs" />
     <Compile Include="Academic\Application\Services\AgPerfilAlcanceResolver.cs" />
     <Compile Include="Academic\Application\Services\AgProgramaCatalogoSql.cs" />
     <Compile Include="Academic\Application\Services\AgResumenFiltros.cs" />
