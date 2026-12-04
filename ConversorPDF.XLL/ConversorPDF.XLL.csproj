@@ -17,9 +17,9 @@
     <ExcelDnaCreate64BitAddIn>true</ExcelDnaCreate64BitAddIn>
     <!-- Excluir dependencias que no existen en .NET 4.8 y no deben empaquetarse -->
     <ExcelDnaExcludedDependencies>Microsoft.Bcl.HashCode.dll</ExcelDnaExcludedDependencies>
-    <Version>1.6.4.62</Version>
-    <AssemblyVersion>1.6.4.62</AssemblyVersion>
-    <FileVersion>1.6.4.62</FileVersion>
+    <Version>1.6.4.63</Version>
+    <AssemblyVersion>1.6.4.63</AssemblyVersion>
+    <FileVersion>1.6.4.63</FileVersion>
     <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|x64' ">
@@ -734,6 +734,7 @@
     <Compile Include="Academic\Application\Services\AsignaturaViaticoFila.cs" />
     <Compile Include="Academic\Application\Services\AsignaturaViaticoAllocator.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgCarriles.cs" />
+    <Compile Include="Academic\Domain\Models\Genetica\AgCatalogoCarriles.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgBandasDias.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgEscaleraVentanas.cs" />
     <Compile Include="Academic\Domain\Models\Genetica\AgOpcionParticion.cs" />
