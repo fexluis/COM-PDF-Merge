@@ -2,7 +2,7 @@
   <Package 
     Name="ConversorPDF XLL Add-in" 
     Language="1034" 
-    Version="1.6.4.65" 
+    Version="1.6.4.66" 
     Manufacturer="ESAP" 
     UpgradeCode="80babf47-af47-4518-a228-9258c54f8726"
     Scope="perUser">
@@ -161,6 +161,64 @@
               DefaultVersion="1.6.3.82" />
         <RemoveFile Id="PurgeOldTemplate2" Name="FV-FO-033.xlsx" On="uninstall" />
         <RemoveFolder Id="RemoveExcelTemplatesFolder" Directory="dir_ExcelTemplates" On="uninstall" />
+      </Component>
+
+      <!--
+        Política única de versión sintética de plantillas (Fase 722/723 + Ronda 713/714):
+        DefaultVersion indica el release en que mutó cada plantilla (1.6.3.82 si no cambió; 1.6.4.65 si es nueva o mutó).
+      -->
+      <Component Id="cmpTemplate3" Guid="1E3C8A4B-9B2D-4C10-8E11-2B2D3C4E5F63">
+        <RegistryValue Root="HKCU" Key="Software\ESAP\ConversorPDF\Templates" Name="GF-FO-031V2-ULDY" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+        <File Id="filTemplate3"
+              Name="GF-FO-031V2-ULDY.doc"
+              Source="..\ConversorPDF.XLL\ExcelTemplates\GF-FO-031V2-ULDY.doc"
+              DefaultVersion="1.6.3.82" />
+        <RemoveFile Id="PurgeOldTemplate3" Name="GF-FO-031V2-ULDY.doc" On="uninstall" />
+      </Component>
+
+      <Component Id="cmpTemplate4" Guid="1E3C8A4B-9B2D-4C10-8E11-2B2D3C4E5F64">
+        <RegistryValue Root="HKCU" Key="Software\ESAP\ConversorPDF\Templates" Name="GF-FO-031V2-CARMEN" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+        <File Id="filTemplate4"
+              Name="GF-FO-031V2-CARMEN.doc"
+              Source="..\ConversorPDF.XLL\ExcelTemplates\GF-FO-031V2-CARMEN.doc"
+              DefaultVersion="1.6.3.82" />
+        <RemoveFile Id="PurgeOldTemplate4" Name="GF-FO-031V2-CARMEN.doc" On="uninstall" />
+      </Component>
+
+      <Component Id="cmpTemplate5" Guid="1E3C8A4B-9B2D-4C10-8E11-2B2D3C4E5F65">
+        <RegistryValue Root="HKCU" Key="Software\ESAP\ConversorPDF\Templates" Name="GF-FO-031V2-JACINTO" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+        <File Id="filTemplate5"
+              Name="GF-FO-031V2-JACINTO.doc"
+              Source="..\ConversorPDF.XLL\ExcelTemplates\GF-FO-031V2-JACINTO.doc"
+              DefaultVersion="1.6.3.82" />
+        <RemoveFile Id="PurgeOldTemplate5" Name="GF-FO-031V2-JACINTO.doc" On="uninstall" />
+      </Component>
+
+      <Component Id="cmpTemplate6" Guid="1E3C8A4B-9B2D-4C10-8E11-2B2D3C4E5F66">
+        <RegistryValue Root="HKCU" Key="Software\ESAP\ConversorPDF\Templates" Name="GF-FO-031V2-MAURICIO" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+        <File Id="filTemplate6"
+              Name="GF-FO-031V2-MAURICIO.doc"
+              Source="..\ConversorPDF.XLL\ExcelTemplates\GF-FO-031V2-MAURICIO.doc"
+              DefaultVersion="1.6.4.65" />
+        <RemoveFile Id="PurgeOldTemplate6" Name="GF-FO-031V2-MAURICIO.doc" On="uninstall" />
+      </Component>
+
+      <Component Id="cmpTemplate7" Guid="1E3C8A4B-9B2D-4C10-8E11-2B2D3C4E5F67">
+        <RegistryValue Root="HKCU" Key="Software\ESAP\ConversorPDF\Templates" Name="GF-FO-031V2" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+        <File Id="filTemplate7"
+              Name="GF-FO-031V2.doc"
+              Source="..\ConversorPDF.XLL\ExcelTemplates\GF-FO-031V2.doc"
+              DefaultVersion="1.6.3.82" />
+        <RemoveFile Id="PurgeOldTemplate7" Name="GF-FO-031V2.doc" On="uninstall" />
+      </Component>
+
+      <Component Id="cmpTemplate8" Guid="1E3C8A4B-9B2D-4C10-8E11-2B2D3C4E5F68">
+        <RegistryValue Root="HKCU" Key="Software\ESAP\ConversorPDF\Templates" Name="GF-FO-032V2" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+        <File Id="filTemplate8"
+              Name="GF-FO-032V2.xlsx"
+              Source="..\ConversorPDF.XLL\ExcelTemplates\GF-FO-032V2.xlsx"
+              DefaultVersion="1.6.4.65" />
+        <RemoveFile Id="PurgeOldTemplate8" Name="GF-FO-032V2.xlsx" On="uninstall" />
       </Component>
     </ComponentGroup>
 

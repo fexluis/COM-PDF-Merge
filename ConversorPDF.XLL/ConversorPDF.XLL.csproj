@@ -17,9 +17,9 @@
     <ExcelDnaCreate64BitAddIn>true</ExcelDnaCreate64BitAddIn>
     <!-- Excluir dependencias que no existen en .NET 4.8 y no deben empaquetarse -->
     <ExcelDnaExcludedDependencies>Microsoft.Bcl.HashCode.dll</ExcelDnaExcludedDependencies>
-    <Version>1.6.4.65</Version>
-    <AssemblyVersion>1.6.4.65</AssemblyVersion>
-    <FileVersion>1.6.4.65</FileVersion>
+    <Version>1.6.4.66</Version>
+    <AssemblyVersion>1.6.4.66</AssemblyVersion>
+    <FileVersion>1.6.4.66</FileVersion>
     <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|x64' ">
@@ -301,6 +301,8 @@
     <Compile Include="Academic\Application\Interfaces\ICierrePeriodoResolver.cs" />
     <Compile Include="Academic\Application\Services\CierrePeriodoResolver.cs" />
     <Compile Include="Core\Helpers\ViaticosHelper.cs" />
+    <Compile Include="Core\Helpers\PlantillasResolver.cs" />
+    <Compile Include="Core\Helpers\PlantillasEmbebidas.cs" />
     <Compile Include="Core\Helpers\ViaticoNumeroComision.cs" />
     <Compile Include="Core\Helpers\ExcelOptimizeHelper.cs" />
     <Compile Include="Core\Helpers\ExcelAppStateHelper.cs" />
@@ -876,6 +878,14 @@
     <EmbeddedResource Include="VisTimeline\Resources\vis-timeline-graph2d.min.js" />
     <EmbeddedResource Include="VisTimeline\Resources\vis-timeline-graph2d.min.css" />
     <EmbeddedResource Include="VisTimeline\Resources\lucide.min.js" />
+    <EmbeddedResource Include="ExcelTemplates\GF-FO-031V2.doc" />
+    <EmbeddedResource Include="ExcelTemplates\GF-FO-031V2-ULDY.doc" />
+    <EmbeddedResource Include="ExcelTemplates\GF-FO-031V2-CARMEN.doc" />
+    <EmbeddedResource Include="ExcelTemplates\GF-FO-031V2-JACINTO.doc" />
+    <EmbeddedResource Include="ExcelTemplates\GF-FO-031V2-MAURICIO.doc" />
+    <EmbeddedResource Include="ExcelTemplates\GF-FO-032V2.xlsx" />
+    <EmbeddedResource Include="ExcelTemplates\GF-FO-023.xlsx" />
+    <EmbeddedResource Include="ExcelTemplates\FV-FO-033.xlsx" />
   </ItemGroup>
   <ItemGroup>
     <None Include="ExcelTemplates\**\*">
