@@ -22,6 +22,7 @@ using ConversorPDF.XLL.Academic.Infrastructure.Persistence.Context;
 using ConversorPDF.XLL.Academic.Infrastructure.Persistence.Repositories;
 using ConversorPDF.XLL.Academic.Domain.Interfaces;
 using ConversorPDF.XLL.Academic.Domain.Models;
+using ConversorPDF.XLL.Academic.Infrastructure.SoportesViaticos;
 
 namespace ConversorPDF.XLL
 {
@@ -772,39 +773,70 @@ namespace ConversorPDF.XLL
         // ------------------------------------------------------------------
         public void ProcesarCumplidos(IRibbonControl control)
         {
-            LoggerHelper.Info("Iniciando ProcesarCumplidos (vía FormProgramador)");
+            LoggerHelper.Info("Iniciando ProcesarCumplidos (soportes CUM/INF)");
             try
             {
-                // Defensa en profundidad: verificar permiso en el backend.
                 DatabaseBootstrapper.EnsureInitialized();
                 if (!HasPermission(RibbonButtonId.GenerarCumplidos))
                 {
-                    MessageBox.Show("No tiene permisos para esta función.", App.APP_NAME, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show("No tiene permisos para esta función.", App.APP_NAME,
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
 
-                var app = new App();
-                app.Viaticos.ClearCache();
                 dynamic excelApp = ExcelDnaUtil.Application;
                 dynamic wb = excelApp.ActiveWorkbook;
-                using (var form = new ConversorPDF.XLL.FormProgramador.FormProgramador(TipoFormMode.verViaCumplidos, wb, app.Viaticos))
-
+                string motivo;
+                if (!SoportesConsultas.EsLibroProcesable((object)wb, out motivo))
                 {
-                    form.ShowDialog();
+                    LoggerHelper.Warning("ProcesarCumplidos abortado: " + motivo);
+                    MessageBox.Show("Abrir CONSULTAS para procesar cumplidos!", App.APP_NAME,
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
                 }
-            }
-            catch (ViaticosFormatException ex)
-            {
-                LoggerHelper.Warning("Formato de libro no válido: " + ex.Message);
-                MessageBox.Show(ex.Message, App.APP_NAME, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+
+                using (ExcelOptimizeHelper.Optimize(excelApp))
+                {
+                    using (var session = new AcademicDbSession())
+                    using (var form = new ConversorPDF.XLL.Academic.UI.Forms.FormCumplidos(
+                        (object)wb,
+                        () => session.Connection))
+                    {
+                        if (form.ShowDialog() != DialogResult.OK)
+                        {
+                            LoggerHelper.Info("ProcesarCumplidos cancelado por el usuario.");
+                            return;
+                        }
+
+                        var opciones = new OpcionesSoportes
+                        {
+                            FechaInicio = form.FechaInicio,
+                            FechaFin = form.FechaFin,
+                            Cdp = form.Cdp
+                        };
+
+                        ResultadoSoportes r;
+                        using (var progress = new ProgressManager("Generando soportes CUM / INF", 100))
+                        {
+                            r = SoportesFactory.Crear().Ejecutar((object)wb, opciones,
+                                (a, t) => progress.ReportProgress(t <= 0 ? 0 : 100.0 * a / t));
+                        }
+
+                        MessageBox.Show(r.Resumen(), App.APP_NAME, MessageBoxButtons.OK,
+                            r.HayIncidencias ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+
+                        if (r.Generados > 0 && Directory.Exists(r.CarpetaSalida))
+                        {
+                            System.Diagnostics.Process.Start("explorer.exe", r.CarpetaSalida);
+                        }
+                    }
+                }
             }
             catch (Exception ex)
             {
                 LoggerHelper.Error("ERROR en ProcesarCumplidos", ex);
-                MessageBox.Show(
-                    $"Error al abrir el formulario de cumplidos: {ex.Message}", App.APP_NAME,
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Error);
+                MessageBox.Show($"Error al generar los soportes: {ex.Message}", App.APP_NAME,
+                    MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -842,6 +874,34 @@ namespace ConversorPDF.XLL
                     dynamic wb = excelApp.ActiveWorkbook;
                     dynamic ws = wb.ActiveSheet;
                     string sheetName = ws.Name;
+
+                    if (string.Equals(sheetName, SoportesConstants.SHEET_CONSULTAS, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string motivoConsultas;
+                        if (!SoportesConsultas.EsLibroProcesable((object)wb, out motivoConsultas))
+                        {
+                            LoggerHelper.Warning("GenerarFilaSeleccionada abortado: " + motivoConsultas);
+                            MessageBox.Show("Abrir CONSULTAS para procesar cumplidos!", App.APP_NAME,
+                                MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            return;
+                        }
+
+                        var op = new OpcionesSoportes
+                        {
+                            Fila = (int)excelApp.ActiveCell.Row
+                        };
+                        ResultadoSoportes r;
+                        using (var progress = new ProgressManager("Procesando Fila Seleccionada (CUM / INF)", 100))
+                        {
+                            r = SoportesFactory.Crear().Ejecutar((object)wb, op,
+                                (a, t) => progress.ReportProgress(t <= 0 ? 0 : 100.0 * a / t));
+                        }
+                        MessageBox.Show(r.Resumen(), App.APP_NAME, MessageBoxButtons.OK,
+                            r.HayIncidencias ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
+                        LoggerHelper.Info($"GenerarFilaSeleccionada finalizado ({sheetName})");
+                        return;
+                    }
+
                     var app = new App();
 
                     LoggerHelper.Info($"Hoja activa: {sheetName}");

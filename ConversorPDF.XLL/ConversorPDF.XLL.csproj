@@ -17,9 +17,9 @@
     <ExcelDnaCreate64BitAddIn>true</ExcelDnaCreate64BitAddIn>
     <!-- Excluir dependencias que no existen en .NET 4.8 y no deben empaquetarse -->
     <ExcelDnaExcludedDependencies>Microsoft.Bcl.HashCode.dll</ExcelDnaExcludedDependencies>
-    <Version>1.6.4.64</Version>
-    <AssemblyVersion>1.6.4.64</AssemblyVersion>
-    <FileVersion>1.6.4.64</FileVersion>
+    <Version>1.6.4.65</Version>
+    <AssemblyVersion>1.6.4.65</AssemblyVersion>
+    <FileVersion>1.6.4.65</FileVersion>
     <RestoreProjectStyle>PackageReference</RestoreProjectStyle>
   </PropertyGroup>
   <PropertyGroup Condition=" '$(Configuration)|$(Platform)' == 'Debug|x64' ">
@@ -253,8 +253,31 @@
     <Compile Include="Core\Processors\ViaticosIndividualProcessor.cs" />
     <Compile Include="Core\Interfaces\IViaticosMasivoProcessor.cs" />
     <Compile Include="Core\Processors\ViaticosMasivoProcessor.cs" />
-    <Compile Include="Core\Interfaces\IViaticosCumplidosProcessor.cs" />
-    <Compile Include="Core\Processors\ViaticosCumplidosProcessor.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\SoportesConstants.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\TipoSoporte.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\MotivoDescarte.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\OpcionesSoportes.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\SoporteFila.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\ResultadoSoporte.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\ResultadoSoportes.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\SoporteTexto.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\SoportesCatalogo.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\SoporteCom.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\SoporteImpresora.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\PlantillaWordCum.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\PlantillaExcelInf.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\SoportesConsultas.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\MotivoPlan.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\PlanSoportesResultado.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\PlanSoportes.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\GeneradorSoportesService.cs" />
+    <Compile Include="Academic\Infrastructure\SoportesViaticos\SoportesFactory.cs" />
+    <Compile Include="Academic\UI\Forms\FormCumplidos.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="Academic\UI\Forms\FormCumplidos.Designer.cs">
+      <DependentUpon>FormCumplidos.cs</DependentUpon>
+    </Compile>
     <Compile Include="Core\Interfaces\IViaticosGestionProcessor.cs" />
     <Compile Include="Core\Processors\ViaticosGestionProcessor.cs" />
     <Compile Include="Core\Interfaces\IFirmaExtractService.cs" />

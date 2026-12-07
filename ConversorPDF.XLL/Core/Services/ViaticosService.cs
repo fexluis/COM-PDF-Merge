@@ -22,7 +22,6 @@ namespace ConversorPDF.XLL.Core.Services
         private readonly IViaticosRepository _viaticosRepository;
         private readonly IViaticosIndividualProcessor _individualProcessor;
         private readonly IViaticosMasivoProcessor _masivoProcessor;
-        private readonly IViaticosCumplidosProcessor _cumplidosProcessor;
         private readonly IViaticosGestionProcessor _gestionProcessor;
         private readonly IBusquedaInformesProcessor _busquedaInformesProcessor;
 
@@ -33,7 +32,6 @@ namespace ConversorPDF.XLL.Core.Services
             IViaticosRepository viaticosRepository,
             IViaticosIndividualProcessor individualProcessor,
             IViaticosMasivoProcessor masivoProcessor,
-            IViaticosCumplidosProcessor cumplidosProcessor,
             IViaticosGestionProcessor gestionProcessor,
             IBusquedaInformesProcessor busquedaInformesProcessor)
         {
@@ -42,7 +40,6 @@ namespace ConversorPDF.XLL.Core.Services
             _viaticosRepository = viaticosRepository;
             _individualProcessor = individualProcessor;
             _masivoProcessor = masivoProcessor;
-            _cumplidosProcessor = cumplidosProcessor;
             _gestionProcessor = gestionProcessor;
             _busquedaInformesProcessor = busquedaInformesProcessor;
         }
@@ -68,13 +65,9 @@ namespace ConversorPDF.XLL.Core.Services
         public int ProcesarMasivo(Action<int, int> progressCallback = null)
             => _masivoProcessor.Procesar(progressCallback);
 
-        /// <inheritdoc/>
-        public int ProcesarCumplidos(Action<int, int> progressCallback = null, Action onComplete = null)
-            => _cumplidosProcessor.Procesar(progressCallback);
-
         /// <summary>
         /// Determina el tipo de procesamiento basado en la hoja activa de Excel y ejecuta el proceso para la fila seleccionada.
-        /// Identifica si el usuario está en la hoja de CONSULTAS (cumplidos) o Programación (individual).
+        /// Identifica si el usuario está en Programación (individual).
         /// </summary>
         public int ProcesarFilaSeleccionada(Action<int, int> progressCallback = null)
         {
@@ -88,12 +81,7 @@ namespace ConversorPDF.XLL.Core.Services
 
             if (sheetName.Equals(ConstantsHelper.SHEET_CONSULTAS, StringComparison.OrdinalIgnoreCase))
             {
-                object fecha = activeSheet.Cells[row, ConstantsHelper.CONSULTAS_FECHA_INICIO].Value;
-                object cdp = activeSheet.Cells[row, ConstantsHelper.CONSULTAS_CDP].Value;
-                
-                FilaSeleccionadaSaveConfig(fecha, fecha, cdp?.ToString());
-                
-                return _cumplidosProcessor.ProcesarFilaSeleccionada(progressCallback);
+                return 0;
             }
             else
             {

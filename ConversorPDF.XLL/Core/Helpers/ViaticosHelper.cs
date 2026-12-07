@@ -433,6 +433,23 @@ namespace ConversorPDF.XLL.Core.Helpers
             return path;
         }
 
+        /// <summary>
+        /// Crea y retorna la carpeta destino única de los soportes CUM/INF (GF-FO-031 / GF-FO-032).
+        /// Añade sufijo incremental si coinciden dos corridas en el mismo segundo.
+        /// </summary>
+        public static string CrearCarpetaDestinoCumplidos()
+        {
+            string baseName = "Cumplidos-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            string root = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            string path = Path.Combine(root, baseName);
+            for (int i = 2; Directory.Exists(path); i++)
+            {
+                path = Path.Combine(root, baseName + "-" + i.ToString("00"));
+            }
+            Directory.CreateDirectory(path);
+            return path;
+        }
+
         private static bool _avisoCedulaVacia;
 
         public static string NormalizarNombre(string s)

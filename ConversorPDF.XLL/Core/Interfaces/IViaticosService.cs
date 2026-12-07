@@ -31,9 +31,6 @@ namespace ConversorPDF.XLL.Core.Interfaces
         /// <summary> Ejecuta el procesamiento masivo de viáticos. </summary>
         int ProcesarMasivo(Action<int, int> progressCallback = null);
         
-        /// <summary> Ejecuta la validación de cumplidos e informes de actividades. </summary>
-        int ProcesarCumplidos(Action<int, int> progressCallback = null, Action onComplete = null);
-        
         /// <summary> Ejecuta el proceso solo para la fila actualmente seleccionada. </summary>
         int ProcesarFilaSeleccionada(Action<int, int> progressCallback = null);
         

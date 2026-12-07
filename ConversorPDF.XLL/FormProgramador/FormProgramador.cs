@@ -131,7 +131,6 @@ namespace ConversorPDF.XLL.FormProgramador
 
             btnImprimirPDF.Click += BtnImprimirPDF_Click;
             btnImprimirMasivo.Click += BtnImprimirMasivo_Click;
-            btnImprimirCumplido.Click += BtnImprimirCumplido_Click;
             btnEditarDependencias.Click += BtnEditarDependencias_Click;
             btnEditarConfig.Click += BtnEditarConfig_Click;
             btnEditarDestinos.Click += BtnEditarDestinos_Click;
@@ -244,21 +243,12 @@ namespace ConversorPDF.XLL.FormProgramador
                 {
                     btnImprimirPDF.Visible = true;
                     btnImprimirMasivo.Visible = false;
-                    btnImprimirCumplido.Visible = false;
                 }
                 else if (currentMode == TipoFormMode.verViaMasivo)
                 {
                     btnImprimirPDF.Visible = false;
                     btnImprimirMasivo.Visible = true;
-                    btnImprimirCumplido.Visible = false;
                     this.Text = "PROCESAR VIATICOS MASIVOS";
-                }
-                else if (currentMode == TipoFormMode.verViaCumplidos)
-                {
-                    btnImprimirPDF.Visible = false;
-                    btnImprimirMasivo.Visible = false;
-                    btnImprimirCumplido.Visible = true;
-                    this.Text = "GENERAR CUMPLIDOS E INFORMES";
                 }
 
                 // Verificar modo recurrente variable en excel
@@ -497,58 +487,6 @@ namespace ConversorPDF.XLL.FormProgramador
             {
                 LoggerHelper.Error("Error al procesar botón Imprimir Masivo", ex);
                 MessageBox.Show("Ocurrió un error inesperado al generar el masivo.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-            }
-        }
-
-        private void BtnImprimirCumplido_Click(object sender, EventArgs e)
-        {
-            try
-            {
-                if (ValidarEntradas())
-                {
-                    SelectedFechaInicio = DateTime.ParseExact(txtFechaInicio.Text, "dd/MM/yyyy", null);
-                    SelectedFechaFin = DateTime.ParseExact(txtFechaFinal.Text, "dd/MM/yyyy", null);
-                    SelectedCDP = cmbCDP.SelectedItem?.ToString() ?? "";
-
-                    // Guardar B1, B2 y B3 en Config
-                    _viaticosService.FilaSeleccionadaSaveConfig(SelectedFechaInicio, SelectedFechaFin, SelectedCDP);
-
-
-                    this.Hide();
-
-                    int vCount = 0;
-                    using (var progress = new UI.ProgressManager("Generando Cumplidos e Informes", 100))
-                    {
-                        vCount = _viaticosService.ProcesarCumplidos(
-                            (Action<int, int>)((curr, total) => progress.AddProgress(100.0 / total)),
-                            (Action)(() => progress.Close()));
-                    }
-
-
-                    if (vCount > 0)
-                    {
-                        MessageBox.Show(
-                            $"Cumplidos generados exitosamente: {vCount} registros procesados.\nRevise su carpeta de Documentos.",
-                            App.APP_NAME, MessageBoxButtons.OK,
-                            MessageBoxIcon.Information);
-                    }
-                    else
-                    {
-                        MessageBox.Show(
-                            "No se encontraron registros en el rango de fechas para generar los cumplidos.",
-                            App.APP_NAME, MessageBoxButtons.OK,
-                            MessageBoxIcon.Warning);
-                    }
-
-                    this.DialogResult = DialogResult.OK;
-                    this.Close();
-                }
-            }
-            catch (Exception ex)
-            {
-                LoggerHelper.Error("Error al procesar botón Imprimir Cumplidos", ex);
-                MessageBox.Show("Ocurrió un error inesperado al generar los cumplidos.", "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                this.Show();
             }
         }
 

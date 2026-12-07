@@ -33,7 +33,6 @@ namespace ConversorPDF.XLL.FormProgramador
 
         private Button btnImprimirPDF;
         private Button btnImprimirMasivo;
-        private Button btnImprimirCumplido;
         private Button btnEditarDependencias;
         private Button btnEditarConfig;
         private Button btnEditarDestinos;
@@ -100,9 +99,6 @@ namespace ConversorPDF.XLL.FormProgramador
             // btnImprimirMasivo
             this.btnImprimirMasivo = new Button { Text = "GENERAR ARCHIVO MASIVO", Location = new Point(leftColX, 260), Size = new Size(220, 35), Font = new Font("Segoe UI", 9F), FlatStyle = FlatStyle.Flat, BackColor = Color.LightBlue, Visible = false };
             
-            // btnImprimirCumplido
-            this.btnImprimirCumplido = new Button { Text = "GENERAR CUMPLIDOS E INFORMES", Location = new Point(leftColX, 260), Size = new Size(220, 35), Font = new Font("Segoe UI", 9F), FlatStyle = FlatStyle.Flat, BackColor = Color.LightBlue, Visible = false };
-            
             // btnEditarDependencias
             this.btnEditarDependencias = new Button { Text = "EDITAR DEPENDENCIAS", Location = new Point(15, 330), Size = new Size(235, 35), Font = new Font("Segoe UI", 9F), FlatStyle = FlatStyle.System };
 
@@ -164,7 +160,6 @@ namespace ConversorPDF.XLL.FormProgramador
             this.Controls.Add(this.lblCDPDependenciaDescripcion);
             this.Controls.Add(this.btnImprimirPDF);
             this.Controls.Add(this.btnImprimirMasivo);
-            this.Controls.Add(this.btnImprimirCumplido);
             this.Controls.Add(this.btnEditarDependencias);
             this.Controls.Add(this.btnEditarConfig);
             this.Controls.Add(this.btnEditarDestinos);

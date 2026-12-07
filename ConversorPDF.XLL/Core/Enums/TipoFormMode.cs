@@ -10,9 +10,6 @@ namespace ConversorPDF.XLL.Core.Enums
         verViaIndividual,
         
         /// <summary> Carga la interfaz para la generación masiva de múltiples PDF de viáticos. </summary>
-        verViaMasivo,
-        
-        /// <summary> Carga la interfaz para la validación de cumplidos y generación de informes de actividades. </summary>
-        verViaCumplidos
+        verViaMasivo
     }
 }

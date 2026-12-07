@@ -52,7 +52,6 @@ namespace ConversorPDF.XLL.Core.Helpers
                 viatRepo,
                 new ViaticosIndividualProcessor(excelRepo, viatRepo, userSvc, metadataSvc),
                 new ViaticosMasivoProcessor(excelRepo, viatRepo),
-                new ViaticosCumplidosProcessor(excelRepo, viatRepo, userSvc, metadataSvc),
                 new ViaticosGestionProcessor(excelRepo, viatRepo, pdfToTexto, metadataSvc),
                 new BusquedaInformesProcessor(excelRepo, pdfToTexto, pdfSvc)
             );
@@ -72,7 +71,7 @@ namespace ConversorPDF.XLL.Core.Helpers
         public IViaticosService Viaticos => _viaticosService;
 
 
-        public const string APP_VERSION = "1.6.4.64";
+        public const string APP_VERSION = "1.6.4.65";
         public const string APP_VIGENCIA = "2026";
         public const string APP_NAME = "ESAP - Conversor PDF v" + APP_VERSION;
         private static string _defaultUserCache;
